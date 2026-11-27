@@ -99,7 +99,11 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId "com.carriez.flutter_hbb"
+        // Kasyro: own application id, so "Kasyro Podpora" installs beside a stock RustDesk
+        // (com.carriez.flutter_hbb). The `namespace` above and the Kotlin package stay
+        // com.carriez.flutter_hbb: the Rust library binds JNI symbols by that class path
+        // (e.g. Java_com_carriez_flutter_1hbb_DocumentLogs_setEnabled in src/platform/android_log.rs).
+        applicationId "com.kasyro.podpora"
         minSdkVersion 22
         targetSdkVersion 36
         versionCode flutterVersionCode.toInteger()

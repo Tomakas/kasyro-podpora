@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#ffffff</color>
+    <!-- Kasyro: navy behind the lifebuoy with the Kasyro logo (res/icon.png). -->
+    <color name="ic_launcher_background">#16305E</color>
 </resources>

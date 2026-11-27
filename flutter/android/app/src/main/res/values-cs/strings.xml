@@ -1,0 +1,4 @@
+<resources>
+    <!-- Kasyro: Czech texts of the "Kasyro Podpora" build. -->
+    <string name="accessibility_service_description">Podpora Kasyra může za vás klepat a psát na tomto zařízení, když jí sdílíte obrazovku. Nic se nestane, dokud připojení nepřijmete.</string>
+</resources>

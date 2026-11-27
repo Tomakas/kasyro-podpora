@@ -47,7 +47,8 @@ import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.min
 
-const val DEFAULT_NOTIFY_TITLE = "RustDesk"
+// Kasyro: notification title of the "Kasyro Podpora" build (was "RustDesk").
+const val DEFAULT_NOTIFY_TITLE = "Kasyro Podpora"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_ID_OFFSET = 100
