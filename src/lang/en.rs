@@ -298,6 +298,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("kasyro_allow", "Allow support"),
         ("kasyro_waiting", "Waiting for support"),
         ("kasyro_waiting_tip", "Keep this screen open. When support calls in, tap “Accept”."),
+        ("kasyro_connecting_status", "Connecting to the support server…"),
         ("kasyro_connected", "Support is connected"),
         ("kasyro_connected_tip", "Support can now see your screen. You can end it here at any time."),
         ("kasyro_id_label", "Device number"),

@@ -832,6 +832,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("kasyro_allow", "Povolit podporu"),
         ("kasyro_waiting", "Čekám na podporu"),
         ("kasyro_waiting_tip", "Nechte tuto obrazovku otevřenou. Až se podpora ozve, klepněte na „Přijmout“."),
+        ("kasyro_connecting_status", "Připojuji se k serveru podpory…"),
         ("kasyro_connected", "Podpora je připojená"),
         ("kasyro_connected_tip", "Podpora teď vidí vaši obrazovku. Ukončit to můžete kdykoli tady."),
         ("kasyro_id_label", "Číslo zařízení"),

@@ -447,7 +447,7 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
     if (sm.connectStatus == -1) {
       status = translate("not_ready_status");
     } else if (sm.connectStatus == 0) {
-      status = translate("connecting_status");
+      status = translate("kasyro_connecting_status");
     } else if (connected) {
       status = translate("kasyro_connected_tip");
     } else {
