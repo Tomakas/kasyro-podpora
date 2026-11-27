@@ -3096,6 +3096,8 @@ pub mod server_side {
         }
         #[cfg(not(debug_assertions))]
         crate::platform::android_log::initialize();
+        // Kasyro: the service may start before the Flutter UI initialised the settings.
+        crate::common::apply_kasyro_build_config();
         if let Ok(custom_client_config) = env.get_string(&custom_client_config) {
             if !custom_client_config.is_empty() {
                 let custom_client_config: String = custom_client_config.into();

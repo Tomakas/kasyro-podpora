@@ -2506,7 +2506,129 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+// Kasyro: the "Kasyro Podpora" build bakes its settings in at build time instead of the
+// signed custom.txt (that one is verified against RustDesk's own key, which we do not hold).
+// Values come from the build environment (repository variables in
+// .github/workflows/kasyro-android.yml):
+//   KASYRO_SUPPORT_IDS        comma separated RustDesk IDs of Kasyro's support devices; empty =
+//                             no ID filter and the scam warning stays
+//   KASYRO_RENDEZVOUS_SERVER  own ID/relay server (host[:port]); empty = RustDesk's public servers
+//   KASYRO_RS_PUB_KEY         public key of that server; empty with an empty server
+pub const KASYRO_SUPPORT_IDS: &str = match option_env!("KASYRO_SUPPORT_IDS") {
+    Some(ids) => ids,
+    None => "",
+};
+pub const KASYRO_RENDEZVOUS_SERVER: &str = match option_env!("KASYRO_RENDEZVOUS_SERVER") {
+    Some(server) => server,
+    None => "",
+};
+pub const KASYRO_RS_PUB_KEY: &str = match option_env!("KASYRO_RS_PUB_KEY") {
+    Some(key) => key,
+    None => "",
+};
+
+// Kasyro: every incoming connection needs BOTH the current one-time password and the
+// customer's click (src/server/connection.rs, login branch and ipc::Data::Authorize).
+pub const KASYRO_PASSWORD_AND_CLICK: bool = true;
+
+// Kasyro: true when the build carries at least one support device ID.
+pub fn kasyro_has_support_ids() -> bool {
+    KASYRO_SUPPORT_IDS.split(',').any(|x| !x.trim().is_empty())
+}
+
+// Kasyro: applied once, before anything reads the options (Flutter init, the Android service
+// start and the desktop entry points all pass through load_custom_client / read_custom_client).
+// OVERWRITE_* wins over whatever is stored in the config files, so the UI cannot turn these back.
+pub fn apply_kasyro_build_config() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // Internal name: config / IPC file names and the URI scheme. No space on purpose
+        // (the URI scheme and desktop paths); the user-facing label is set per platform.
+        *config::APP_NAME.write().unwrap() = "KasyroPodpora".to_owned();
+
+        // Incoming only: no "connect to remote" UI, no address book, no account.
+        let mut hard = config::HARD_SETTINGS.write().unwrap();
+        hard.insert("conn-type".to_owned(), "incoming".to_owned());
+        hard.insert("disable-ab".to_owned(), "Y".to_owned());
+        hard.insert("disable-account".to_owned(), "Y".to_owned());
+        drop(hard);
+
+        let mut server = config::OVERWRITE_SETTINGS.write().unwrap();
+        // Only the one-time (temporary) password exists, never a permanent one. On top of it
+        // the customer approves every connection by a click (KASYRO_PASSWORD_AND_CLICK). The
+        // password is handed to Kasyro, never shown to the customer as something to read out.
+        server.insert(keys::OPTION_APPROVE_MODE.to_owned(), "click".to_owned());
+        server.insert(
+            keys::OPTION_VERIFICATION_METHOD.to_owned(),
+            "use-temporary-password".to_owned(),
+        );
+        // Screen + touch only: no files, clipboard, audio, camera, terminal, tunnel, printer.
+        for k in [
+            keys::OPTION_ENABLE_FILE_TRANSFER,
+            keys::OPTION_ENABLE_FILE_COPY_PASTE,
+            keys::OPTION_ENABLE_CLIPBOARD,
+            keys::OPTION_ENABLE_AUDIO,
+            keys::OPTION_ENABLE_CAMERA,
+            keys::OPTION_ENABLE_TERMINAL,
+            keys::OPTION_ENABLE_TUNNEL,
+            keys::OPTION_ENABLE_REMOTE_PRINTER,
+            keys::OPTION_ENABLE_RECORD_SESSION,
+            keys::OPTION_ENABLE_REMOTE_RESTART,
+            keys::OPTION_ENABLE_BLOCK_INPUT,
+            keys::OPTION_ENABLE_LAN_DISCOVERY,
+            keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION,
+        ] {
+            server.insert(k.to_owned(), "N".to_owned());
+        }
+        if kasyro_has_support_ids() {
+            server.insert(
+                keys::OPTION_ID_WHITELIST.to_owned(),
+                KASYRO_SUPPORT_IDS.to_owned(),
+            );
+        }
+        // Rendezvous / relay: our own server when the build names one, else RustDesk's public
+        // servers. The relay runs on the same host (hbbs hands it out), so only these two.
+        let rendezvous = KASYRO_RENDEZVOUS_SERVER.trim();
+        if !rendezvous.is_empty() {
+            server.insert(
+                keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(),
+                rendezvous.to_owned(),
+            );
+            server.insert(keys::OPTION_KEY.to_owned(), KASYRO_RS_PUB_KEY.trim().to_owned());
+        }
+        drop(server);
+
+        let mut local = config::OVERWRITE_LOCAL_SETTINGS.write().unwrap();
+        // Android: no "display over other apps" floating window (and no overlay permission prompt).
+        local.insert(
+            keys::OPTION_DISABLE_FLOATING_WINDOW.to_owned(),
+            "Y".to_owned(),
+        );
+        local.insert(keys::OPTION_ENABLE_CHECK_UPDATE.to_owned(), "N".to_owned());
+        // The scam warning is dropped ONLY because only the listed support IDs can connect.
+        if kasyro_has_support_ids() {
+            local.insert("show-scam-warning".to_owned(), "N".to_owned());
+        }
+        drop(local);
+
+        let mut builtin = config::BUILTIN_SETTINGS.write().unwrap();
+        for k in [
+            keys::OPTION_HIDE_SECURITY_SETTINGS,
+            keys::OPTION_HIDE_NETWORK_SETTINGS,
+            keys::OPTION_HIDE_SERVER_SETTINGS,
+            keys::OPTION_HIDE_PROXY_SETTINGS,
+            keys::OPTION_HIDE_HELP_CARDS,
+            keys::OPTION_DISABLE_CHANGE_ID,
+            keys::OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD,
+        ] {
+            builtin.insert(k.to_owned(), "Y".to_owned());
+        }
+    });
+}
+
 pub fn load_custom_client() {
+    // Kasyro: build-time settings first.
+    apply_kasyro_build_config();
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
@@ -2605,6 +2727,8 @@ pub fn get_dst_align_rgba() -> usize {
 }
 
 pub fn read_custom_client(config: &str) {
+    // Kasyro: build-time settings first (also when a custom config string is passed in).
+    apply_kasyro_build_config();
     let Ok(data) = decode64(config) else {
         log::error!("Failed to decode custom client config");
         return;
