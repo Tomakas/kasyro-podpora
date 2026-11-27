@@ -307,5 +307,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("kasyro_input_open", "Open settings"),
         ("kasyro_input_skip", "Share the screen only"),
         ("kasyro_declined", "Screen sharing was not allowed. Without it support cannot see you."),
+        ("kasyro_starting", "Starting support…"),
+        ("kasyro_waiting_auto_tip", "Support will connect by itself. You can go back to Kasyro; you can end it here at any time."),
+        ("kasyro_notify_connected_tip", "Support can see your screen. You can end it with the button below."),
+        ("kasyro_notify_control_tip", "Support wants to tap for you. Tap here and allow control."),
     ].iter().cloned().collect();
 }

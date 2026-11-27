@@ -841,5 +841,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("kasyro_input_open", "Otevřít nastavení"),
         ("kasyro_input_skip", "Jen sdílet obrazovku"),
         ("kasyro_declined", "Sdílení obrazovky nebylo povoleno. Bez něj vás podpora neuvidí."),
+        ("kasyro_starting", "Spouštím podporu…"),
+        ("kasyro_waiting_auto_tip", "Podpora se připojí sama. Můžete se vrátit do Kasyra; kdykoli to tady ukončíte."),
+        ("kasyro_notify_connected_tip", "Podpora vidí vaši obrazovku. Ukončit můžete tlačítkem níže."),
+        ("kasyro_notify_control_tip", "Podpora chce klepat za vás. Klepněte sem a povolte ovládání."),
     ].iter().cloned().collect();
 }

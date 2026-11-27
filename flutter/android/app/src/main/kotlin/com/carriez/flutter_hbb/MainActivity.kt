@@ -299,6 +299,9 @@ class MainActivity : FlutterActivity() {
         setIntent(intent)
         if (takeKasyroIntent(intent)) {
             flutterMethodChannel?.invokeMethod("kasyro_start", null)
+        } else if (intent.action == KasyroContract.ACTION_CONTROL) {
+            // Kasyro: the "Povolte ovládání" notification, or Kasyro after "needs_control".
+            flutterMethodChannel?.invokeMethod("kasyro_show_control", null)
         }
     }
 
@@ -357,9 +360,29 @@ class MainActivity : FlutterActivity() {
                         status, call.argument<String>("id"), call.argument<String>("password"))
                     result.success(true)
                 }
-                // Kasyro: back to Kasyro once the customer accepted (the service keeps running).
+                // Kasyro: back to Kasyro (support started, accepted or explained; the service
+                // keeps running).
                 "kasyro_to_back" -> {
                     result.success(moveTaskToBack(true))
+                }
+                // Kasyro: support needs control. Try to come to the front (Android 10+ may block
+                // this from the background) and post the "Povolte ovládání" notification.
+                "kasyro_to_front" -> {
+                    try {
+                        startActivity(Intent(this, MainActivity::class.java).apply {
+                            action = KasyroContract.ACTION_CONTROL
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        })
+                    } catch (e: Exception) {
+                        Log.w(logTag, "Kasyro: cannot come to the front: ${e.message}")
+                    }
+                    mainService?.kasyroControlNotification()
+                    result.success(true)
+                }
+                // Kasyro: control was allowed (or the session ended): drop that notification.
+                "kasyro_control_done" -> {
+                    mainService?.cancelKasyroControlNotification()
+                    result.success(true)
                 }
                 "init_service" -> {
                     Intent(activity, MainService::class.java).also {

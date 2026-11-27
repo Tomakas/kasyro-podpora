@@ -82,6 +82,12 @@
                 <action android:name="com.kasyro.podpora.START" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- Kasyro: shows the "Povolte ovládání" explanation of a running support session
+                 (after the "needs_control" status); does nothing else. -->
+            <intent-filter>
+                <action android:name="com.kasyro.podpora.CONTROL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
 
             <!-- Intent for deep linking-->
             <intent-filter>

@@ -2528,12 +2528,46 @@ pub const KASYRO_RS_PUB_KEY: &str = match option_env!("KASYRO_RS_PUB_KEY") {
 };
 
 // Kasyro: every incoming connection needs BOTH the current one-time password and the
-// customer's click (src/server/connection.rs, login branch and ipc::Data::Authorize).
+// customer's click (src/server/connection.rs, login branch and ipc::Data::Authorize). The one
+// exception: a support device while a session started from the Kasyro POS app waits for
+// support (kasyro_auto_accept_active) needs the password only.
 pub const KASYRO_PASSWORD_AND_CLICK: bool = true;
 
 // Kasyro: true when the build carries at least one support device ID.
 pub fn kasyro_has_support_ids() -> bool {
     KASYRO_SUPPORT_IDS.split(',').any(|x| !x.trim().is_empty())
+}
+
+// Kasyro: local option written by the Kasyro Podpora screen
+// (flutter/lib/mobile/pages/kasyro_support_page.dart) when the Kasyro POS app starts support
+// (action com.kasyro.podpora.START): milliseconds since the epoch until which a support device
+// may log in WITHOUT the customer's click. It still needs the current one-time password. The
+// screen sets it 30 minutes ahead and clears it when support stops, when a support connection
+// ends and when the app is opened from the launcher. Empty, past or unparsable = off.
+pub const KASYRO_AUTO_ACCEPT_UNTIL: &str = "kasyro-auto-accept-until";
+// Kasyro: a value further ahead than the screen ever writes is ignored.
+const KASYRO_AUTO_ACCEPT_MAX_AHEAD_MS: i64 = 31 * 60 * 1000;
+
+// Kasyro: true while a support session started from the Kasyro POS app waits for support.
+pub fn kasyro_auto_accept_active() -> bool {
+    let until = LocalConfig::get_option(KASYRO_AUTO_ACCEPT_UNTIL)
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(0);
+    let now = hbb_common::get_time();
+    until > now && until - now <= KASYRO_AUTO_ACCEPT_MAX_AHEAD_MS
+}
+
+// Kasyro: true when `my_id` (the peer's self-reported ID, possibly `<id>@<server>`) is one of
+// the build's support device IDs. Self-reported, so never enough on its own: the auto accept
+// also needs the current one-time password (src/server/connection.rs, login branch).
+pub fn kasyro_is_support_id(my_id: &str) -> bool {
+    let bare_id = my_id.split('@').next().unwrap_or(my_id).trim();
+    !bare_id.is_empty()
+        && KASYRO_SUPPORT_IDS
+            .split(',')
+            .map(|x| x.trim())
+            .any(|x| !x.is_empty() && x == bare_id)
 }
 
 // Kasyro: applied once, before anything reads the options (Flutter init, the Android service
@@ -2580,6 +2614,10 @@ pub fn apply_kasyro_build_config() {
         ] {
             server.insert(k.to_owned(), "N".to_owned());
         }
+        // Touch / keys stay permitted even while the Android accessibility service is off
+        // (upstream turns this to "N" then): the support side can try to control, Android drops
+        // that input, and the Kasyro screen asks for the accessibility service only then.
+        server.insert(keys::OPTION_ENABLE_KEYBOARD.to_owned(), "Y".to_owned());
         if kasyro_has_support_ids() {
             server.insert(
                 keys::OPTION_ID_WHITELIST.to_owned(),

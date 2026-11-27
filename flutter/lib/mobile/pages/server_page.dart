@@ -985,6 +985,29 @@ void androidChannelInit() {
             kasyroOnStartRequest?.call();
             break;
           }
+        // Kasyro: "Ukončit podporu" in the "Podpora je připojená" notification.
+        case "kasyro_end":
+          {
+            final onEnd = kasyroOnEndRequest;
+            if (onEnd != null) {
+              onEnd();
+            } else if (gFFI.serverModel.isStart) {
+              gFFI.serverModel.stopService();
+            }
+            break;
+          }
+        // Kasyro: support tried to control while the accessibility service is off.
+        case "kasyro_needs_control":
+          {
+            kasyroOnNeedsControl?.call();
+            break;
+          }
+        // Kasyro: the "Povolte ovládání" notification or ACTION_CONTROL from Kasyro.
+        case "kasyro_show_control":
+          {
+            kasyroOnShowControl?.call();
+            break;
+          }
         case "msgbox":
           {
             var type = arguments["type"] as String;

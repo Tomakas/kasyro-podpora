@@ -3053,6 +3053,7 @@ impl Connection {
             // customer's click ("Přijmout"). No password → ask for it; wrong → refuse (no
             // approval prompt); right → show the approval prompt. The recent-session shortcut is
             // not used, and the one-time password rotates on every authorization (upstream).
+            // Only exception: a support device during a Kasyro-started session (below).
             if crate::common::KASYRO_PASSWORD_AND_CLICK {
                 if lr.password.is_empty() {
                     self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
@@ -3072,6 +3073,25 @@ impl Connection {
                 }
                 self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
                 self.kasyro_password_ok = true;
+                // Kasyro: support started from the Kasyro POS app and still waiting for support
+                // (kasyro-auto-accept-until, see src/common.rs): a support device that presented
+                // the current one-time password gets in without the click, exactly like the
+                // upstream password login below. The password rotates on authorization
+                // (send_logon_response_and_keep_alive); a launcher-started session never sets
+                // the option and keeps the click.
+                if crate::common::kasyro_auto_accept_active()
+                    && crate::common::kasyro_is_support_id(&lr.my_id)
+                {
+                    log::info!("Kasyro: support device let in without the click (started from Kasyro)");
+                    if !self.begin_trusted_device().await {
+                        return false;
+                    }
+                    if !self.send_logon_response_and_keep_alive().await {
+                        return false;
+                    }
+                    self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
+                    return true;
+                }
                 self.try_start_cm(lr.my_id, lr.my_name, false);
                 self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
                     .await;

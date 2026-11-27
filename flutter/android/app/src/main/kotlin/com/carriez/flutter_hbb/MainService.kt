@@ -52,6 +52,10 @@ const val DEFAULT_NOTIFY_TITLE = "Kasyro Podpora"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_ID_OFFSET = 100
+// Kasyro: "Povolte ovládání" notification (below the client notifications at NOTIFY_ID_OFFSET+).
+const val KASYRO_CONTROL_NOTIFY_ID = 99
+// Kasyro: "Ukončit podporu" in the "Podpora je připojená" notification (internal, own package).
+const val ACT_KASYRO_END = "com.kasyro.podpora.internal.END"
 
 const val MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_VP9
 
@@ -67,6 +71,8 @@ class MainService : Service() {
     @Keep
     @RequiresApi(Build.VERSION_CODES.N)
     fun rustPointerInput(kind: Int, mask: Int, x: Int, y: Int) {
+        // Kasyro: a touch, or a mouse click / wheel (not a bare move), is an attempt to control.
+        kasyroCheckControlAttempt(kind == 0 || (kind == 1 && (mask and 0x7) != 0))
         // turn on screen with LEFT_DOWN when screen off
         if (!powerManager.isInteractive && (kind == 0 || mask == LEFT_DOWN)) {
             if (wakeLock.isHeld) {
@@ -92,7 +98,25 @@ class MainService : Service() {
     @Keep
     @RequiresApi(Build.VERSION_CODES.N)
     fun rustKeyEventInput(input: ByteArray) {
+        kasyroCheckControlAttempt(true)
         InputService.ctx?.onKeyEvent(input)
+    }
+
+    // Kasyro: the support side tried to control while the accessibility service is off. Android
+    // drops that input (InputService.ctx == null); viewing keeps working. The Kasyro screen
+    // (kasyro_support_page.dart) decides whether to ask, once per support connection. Called on
+    // Rust threads for every input event, hence the throttle.
+    @Volatile
+    private var kasyroLastControlAttempt = 0L
+
+    private fun kasyroCheckControlAttempt(isAttempt: Boolean) {
+        if (!isAttempt || InputService.isOpen) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - kasyroLastControlAttempt < 3000) return
+        kasyroLastControlAttempt = now
+        Handler(Looper.getMainLooper()).post {
+            MainActivity.flutterMethodChannel?.invokeMethod("kasyro_needs_control", null)
+        }
     }
 
     @Keep
@@ -347,6 +371,19 @@ class MainService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
         super.onStartCommand(intent, flags, startId)
+        // Kasyro: "Ukončit podporu" tapped in the "Podpora je připojená" notification. The Kasyro
+        // screen stops everything (and reports "stopped"); without a UI the service stops itself.
+        if (intent?.action == ACT_KASYRO_END) {
+            Handler(Looper.getMainLooper()).post {
+                val channel = MainActivity.flutterMethodChannel
+                if (channel != null) {
+                    channel.invokeMethod("kasyro_end", null)
+                } else {
+                    destroy()
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACT_INIT_MEDIA_PROJECTION_AND_SERVICE) {
             if (intent.getBooleanExtra(EXT_INIT_FROM_BOOT, false)) {
                 FFI.startService()
@@ -686,6 +723,7 @@ class MainService : Service() {
         mediaProjectionForegroundService = false
         microphoneForegroundService = false
         checkMediaPermission()
+        cancelKasyroControlNotification()
         stopForeground(true)
         stopService(Intent(this, FloatingWindowService::class.java))
         stopSelf()
@@ -938,6 +976,12 @@ class MainService : Service() {
         notificationManager.notify(getClientNotifyID(clientID), notification)
     }
 
+    // Kasyro: instead of upstream's "Share screen Established", a persistent "Podpora je
+    // připojená" with a one-tap "Ukončit podporu" for as long as support is connected (Flutter
+    // cancels it on disconnect via "cancel_notification"). Own builder, so the shared
+    // notificationBuilder (foreground notification) does not inherit the action.
+    // Needs the notification permission on Android 13+ (asked once, kasyro_support_page.dart).
+    @SuppressLint("UnspecifiedImmutableFlag")
     private fun onClientAuthorizedNotification(
         clientID: Int,
         type: String,
@@ -945,13 +989,64 @@ class MainService : Service() {
         peerId: String
     ) {
         cancelNotification(clientID)
-        val notification = notificationBuilder
-            .setOngoing(false)
+        val endIntent = Intent(this, MainService::class.java).apply {
+            action = ACT_KASYRO_END
+        }
+        val endPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.getService(this, 112, endIntent, FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)
+        } else {
+            PendingIntent.getService(this, 112, endIntent, FLAG_UPDATE_CURRENT)
+        }
+        val notification = NotificationCompat.Builder(this, notificationChannel)
+            .setOngoing(true)
+            .setSmallIcon(R.mipmap.ic_stat_logo)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setContentTitle("$type ${translate("Established")}")
-            .setContentText("$username - $peerId")
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentTitle(translate("kasyro_connected"))
+            .setContentText(translate("kasyro_notify_connected_tip"))
+            .setContentIntent(kasyroOpenAppIntent(null, 113))
+            .addAction(0, translate("kasyro_stop"), endPending)
+            .setColor(ContextCompat.getColor(this, R.color.primary))
+            .setOnlyAlertOnce(true)
             .build()
         notificationManager.notify(getClientNotifyID(clientID), notification)
+    }
+
+    // Kasyro: support tried to control and the accessibility service is off. Tapping it opens
+    // the explanation (MainActivity → "kasyro_show_control"). Android may block bringing the app
+    // to the front from the background, so this notification (and the caller, through the
+    // "needs_control" status) is how the customer gets there.
+    fun kasyroControlNotification() {
+        val notification = NotificationCompat.Builder(this, notificationChannel)
+            .setSmallIcon(R.mipmap.ic_stat_logo)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setContentTitle(translate("kasyro_input_title"))
+            .setContentText(translate("kasyro_notify_control_tip"))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(translate("kasyro_notify_control_tip")))
+            .setContentIntent(kasyroOpenAppIntent(KasyroContract.ACTION_CONTROL, 114))
+            .setAutoCancel(true)
+            .setColor(ContextCompat.getColor(this, R.color.primary))
+            .build()
+        notificationManager.notify(KASYRO_CONTROL_NOTIFY_ID, notification)
+    }
+
+    fun cancelKasyroControlNotification() {
+        notificationManager.cancel(KASYRO_CONTROL_NOTIFY_ID)
+    }
+
+    @SuppressLint("UnspecifiedImmutableFlag")
+    private fun kasyroOpenAppIntent(intentAction: String?, requestCode: Int): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (intentAction != null) action = intentAction
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.getActivity(this, requestCode, intent, FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)
+        } else {
+            PendingIntent.getActivity(this, requestCode, intent, FLAG_UPDATE_CURRENT)
+        }
     }
 
     private fun voiceCallRequestNotification(
