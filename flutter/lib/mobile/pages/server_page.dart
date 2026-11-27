@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
+// Kasyro: hooks of the Kasyro Podpora screen.
+import 'package:flutter_hbb/mobile/pages/kasyro_support_page.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -973,6 +975,14 @@ void androidChannelInit() {
         case "on_media_projection_canceled":
           {
             gFFI.serverModel.stopService();
+            // Kasyro: tell the Kasyro screen (and through it the caller).
+            kasyroOnMediaProjectionCanceled?.call();
+            break;
+          }
+        // Kasyro: START from the Kasyro POS app while this app is already open.
+        case "kasyro_start":
+          {
+            kasyroOnStartRequest?.call();
             break;
           }
         case "msgbox":

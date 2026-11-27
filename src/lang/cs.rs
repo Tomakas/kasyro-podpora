@@ -826,5 +826,20 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "Vybraná složka není prázdná. Instalace může odstranit existující data. Zvažte výběr jiné složky."),
         ("Request approval", "Požádat o schválení"),
         ("Forever", "Navždy"),
+        // Kasyro: the "Kasyro Podpora" screen (flutter/lib/mobile/pages/kasyro_support_page.dart).
+        ("kasyro_title", "Kasyro Podpora"),
+        ("kasyro_intro", "Podpora Kasyra uvidí vaši obrazovku a může vám pomoct. Připojit se mohou jen pracovníci podpory Kasyra a jen když klepnete na „Přijmout“."),
+        ("kasyro_allow", "Povolit podporu"),
+        ("kasyro_waiting", "Čekám na podporu"),
+        ("kasyro_waiting_tip", "Nechte tuto obrazovku otevřenou. Až se podpora ozve, klepněte na „Přijmout“."),
+        ("kasyro_connected", "Podpora je připojená"),
+        ("kasyro_connected_tip", "Podpora teď vidí vaši obrazovku. Ukončit to můžete kdykoli tady."),
+        ("kasyro_id_label", "Číslo zařízení"),
+        ("kasyro_stop", "Ukončit podporu"),
+        ("kasyro_input_title", "Povolte ovládání"),
+        ("kasyro_input_text", "Aby podpora mohla klepat za vás, zapněte jednou v nastavení Androidu:\n1. Přístupnost → Stažené (nainstalované) aplikace → „Kasyro Podpora – ovládání“.\n2. Zapněte ji a potvrďte „Povolit“.\n\nKdyž Android napíše „Omezené nastavení“: Nastavení → Aplikace → Kasyro Podpora → ⋮ (vpravo nahoře) → „Povolit omezená nastavení“ a zkuste to znovu."),
+        ("kasyro_input_open", "Otevřít nastavení"),
+        ("kasyro_input_skip", "Jen sdílet obrazovku"),
+        ("kasyro_declined", "Sdílení obrazovky nebylo povoleno. Bez něj vás podpora neuvidí."),
     ].iter().cloned().collect();
 }

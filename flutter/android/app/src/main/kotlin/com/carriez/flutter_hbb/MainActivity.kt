@@ -10,6 +10,7 @@ package com.carriez.flutter_hbb
 import ffi.FFI
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -77,6 +78,11 @@ class MainActivity : FlutterActivity() {
     private val documentPicker by lazy { DocumentPicker(this) }
 
     private var isAudioStart = false
+
+    // Kasyro: the request from the Kasyro POS app (see KasyroContract.kt).
+    private var kasyroCallback: PendingIntent? = null
+    private var kasyroRequestId: String? = null
+    private var kasyroStartPending = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -247,6 +253,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Kasyro: launched by Kasyro? Flutter picks the request up via "kasyro_take_request".
+        if (savedInstanceState == null) takeKasyroIntent(intent)
         if (_rdClipboardManager == null) {
             _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             FFI.setClipboardManager(_rdClipboardManager!!)
@@ -285,11 +293,74 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Kasyro: a START while the activity is already on top (singleTop / CLEAR_TOP).
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (takeKasyroIntent(intent)) {
+            flutterMethodChannel?.invokeMethod("kasyro_start", null)
+        }
+    }
+
+    // Kasyro: remembers the caller's callback; true when the intent is a Kasyro START.
+    private fun takeKasyroIntent(intent: Intent?): Boolean {
+        if (intent?.action != KasyroContract.ACTION_START) return false
+        @Suppress("DEPRECATION")
+        kasyroCallback = intent.getParcelableExtra(KasyroContract.EXTRA_CALLBACK)
+        kasyroRequestId = intent.getStringExtra(KasyroContract.EXTRA_REQUEST_ID)
+        kasyroStartPending = true
+        return true
+    }
+
+    // Kasyro: answers the caller; a failed send (Kasyro gone) only drops the callback.
+    private fun sendKasyroStatus(status: String, id: String?, password: String?) {
+        val callback = kasyroCallback ?: return
+        val fillIn = Intent().apply {
+            putExtra(KasyroContract.EXTRA_STATUS, status)
+            if (!id.isNullOrEmpty()) putExtra(KasyroContract.EXTRA_ID, id)
+            if (!password.isNullOrEmpty()) putExtra(KasyroContract.EXTRA_PASSWORD, password)
+            kasyroRequestId?.let { putExtra(KasyroContract.EXTRA_REQUEST_ID, it) }
+            try {
+                @Suppress("DEPRECATION")
+                putExtra(KasyroContract.EXTRA_VERSION,
+                    packageManager.getPackageInfo(packageName, 0).versionName)
+            } catch (e: Exception) {
+                Log.w(logTag, "Kasyro: no versionName")
+            }
+        }
+        try {
+            callback.send(this, 0, fillIn)
+        } catch (e: PendingIntent.CanceledException) {
+            Log.w(logTag, "Kasyro callback cancelled")
+            kasyroCallback = null
+        }
+        if (status in KasyroContract.FINAL_STATUSES) {
+            kasyroCallback = null
+            kasyroRequestId = null
+        }
+    }
+
     private fun initFlutterChannel(flutterMethodChannel: MethodChannel) {
         flutterMethodChannel.setMethodCallHandler { call, result ->
             if (documentPicker.handle(call, result)) return@setMethodCallHandler
             // make sure result will be invoked, otherwise flutter will await forever
             when (call.method) {
+                // Kasyro: was this activity started by Kasyro and not yet handled?
+                "kasyro_take_request" -> {
+                    result.success(kasyroStartPending)
+                    kasyroStartPending = false
+                }
+                // Kasyro: {status, id, password} for the caller's callback.
+                "kasyro_report" -> {
+                    val status = call.argument<String>("status") ?: ""
+                    if (status.isNotEmpty()) sendKasyroStatus(
+                        status, call.argument<String>("id"), call.argument<String>("password"))
+                    result.success(true)
+                }
+                // Kasyro: back to Kasyro once the customer accepted (the service keeps running).
+                "kasyro_to_back" -> {
+                    result.success(moveTaskToBack(true))
+                }
                 "init_service" -> {
                     Intent(activity, MainService::class.java).also {
                         bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)

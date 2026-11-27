@@ -292,5 +292,20 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("api_server_empty_tip", "With API Server empty, your custom server defaults to HTTP. Contact your administrator to enable HTTPS."),
         ("android-logs-folder-tip", "Choose Android → media to store log files."),
         ("install-directory-not-empty-tip", "The selected folder is not empty. Installation may delete existing data. Consider choosing a different folder."),
+        // Kasyro: the "Kasyro Podpora" screen (flutter/lib/mobile/pages/kasyro_support_page.dart).
+        ("kasyro_title", "Kasyro Support"),
+        ("kasyro_intro", "Kasyro support will see your screen and can help you. Only Kasyro support staff can connect, and only after you tap “Accept”."),
+        ("kasyro_allow", "Allow support"),
+        ("kasyro_waiting", "Waiting for support"),
+        ("kasyro_waiting_tip", "Keep this screen open. When support calls in, tap “Accept”."),
+        ("kasyro_connected", "Support is connected"),
+        ("kasyro_connected_tip", "Support can now see your screen. You can end it here at any time."),
+        ("kasyro_id_label", "Device number"),
+        ("kasyro_stop", "End support"),
+        ("kasyro_input_title", "Allow control"),
+        ("kasyro_input_text", "So that support can tap for you, turn this on once in Android settings:\n1. Accessibility → Downloaded (installed) apps → “Kasyro Podpora – ovládání”.\n2. Turn it on and confirm “Allow”.\n\nIf Android says “Restricted setting”: Settings → Apps → Kasyro Podpora → ⋮ (top right) → “Allow restricted settings”, then try again."),
+        ("kasyro_input_open", "Open settings"),
+        ("kasyro_input_skip", "Share the screen only"),
+        ("kasyro_declined", "Screen sharing was not allowed. Without it support cannot see you."),
     ].iter().cloned().collect();
 }

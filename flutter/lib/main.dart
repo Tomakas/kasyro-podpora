@@ -26,6 +26,8 @@ import 'package:window_manager/window_manager.dart';
 import 'common.dart';
 import 'consts.dart';
 import 'mobile/pages/home_page.dart';
+// Kasyro: the single screen of the Kasyro Podpora build.
+import 'mobile/pages/kasyro_support_page.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
@@ -505,7 +507,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               ? const DesktopTabPage()
               : isWeb
                   ? WebHomePage()
-                  : HomePage(),
+                  // Kasyro: incoming-only Android build = one "Povolit podporu" screen.
+                  : (isAndroid && bind.isIncomingOnly())
+                      ? const KasyroSupportPage()
+                      : HomePage(),
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
