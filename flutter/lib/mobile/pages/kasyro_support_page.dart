@@ -20,6 +20,7 @@ import '../../common.dart';
 import '../../consts.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
+import '../../common/formatter/id_formatter.dart';
 import 'server_page.dart' show showScamWarning;
 
 /// Kasyro: set by the page; called from androidChannelInit() (server_page.dart).
@@ -90,12 +91,19 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
 
   // Every report carries the current one-time password: support needs ID + password + the
   // customer's click. Kasyro forwards it to the admin; this screen never shows it.
+  // ServerModel.serverId is typed TextEditingController; the instance is an
+  // IDTextEditingController whose `id` is the ID without the display spaces.
+  String get _serverIdDigits {
+    final c = _sm.serverId;
+    return c is IDTextEditingController ? c.id : c.text.replaceAll(' ', '');
+  }
+
   Future<void> _report(String status) async {
     if (!_fromKasyro) return;
     final password = await bind.mainGetTemporaryPassword();
     if (status == "ready") _reportedPassword = password;
     gFFI.invokeMethod("kasyro_report",
-        {"status": status, "id": _sm.serverId.id, "password": password});
+        {"status": status, "id": _serverIdDigits, "password": password});
   }
 
   void _begin({bool fromKasyro = false}) {
@@ -156,7 +164,7 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
     if (running && _requested) {
       _requested = false;
     }
-    final id = _sm.serverId.id;
+    final id = _serverIdDigits;
     if (running && !_reportedReady && _sm.connectStatus == 1 && id.isNotEmpty) {
       _reportedReady = true;
       _report("ready");
