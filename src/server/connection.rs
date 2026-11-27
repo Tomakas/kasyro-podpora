@@ -376,6 +376,8 @@ pub struct Connection {
     unauthorized_id: Option<UnauthorizedID>,
     require_2fa: Option<totp_rs::TOTP>,
     awaiting_2fa: bool,
+    // Kasyro: this connection presented the current one-time password (see the login branch).
+    kasyro_password_ok: bool,
     trusted_device: Option<crate::trusted_devices::host::Attempt>,
     keyboard: bool,
     clipboard: bool,
@@ -572,6 +574,7 @@ impl Connection {
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
             awaiting_2fa: false,
+            kasyro_password_ok: false,
             trusted_device: None,
             // Defer display enumeration until login succeeds. Monitor login replaces this
             // with the primary index returned with the refreshed display snapshot.
@@ -753,6 +756,12 @@ impl Connection {
                 Some(data) = rx_from_cm.recv() => {
                     match data {
                         ipc::Data::Authorize => {
+                            // Kasyro: a click alone never lets a peer in; it must have
+                            // presented the one-time password first.
+                            if crate::common::KASYRO_PASSWORD_AND_CLICK && !conn.kasyro_password_ok {
+                                log::warn!("Kasyro: click approval without the one-time password ignored");
+                                continue;
+                            }
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
                             conn.trusted_device = None;
                             conn.require_2fa.take();
@@ -3040,6 +3049,34 @@ impl Connection {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
+            // Kasyro: every connection needs BOTH the current one-time password and the
+            // customer's click ("Přijmout"). No password → ask for it; wrong → refuse (no
+            // approval prompt); right → show the approval prompt. The recent-session shortcut is
+            // not used, and the one-time password rotates on every authorization (upstream).
+            if crate::common::KASYRO_PASSWORD_AND_CLICK {
+                if lr.password.is_empty() {
+                    self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
+                        .await;
+                    return true;
+                }
+                let (failure, res) = self.check_failure(0).await;
+                if !res {
+                    return true;
+                }
+                if !self.validate_password(false) {
+                    self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
+                    self.check_update_temporary_password(false);
+                    self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
+                        .await;
+                    return true;
+                }
+                self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
+                self.kasyro_password_ok = true;
+                self.try_start_cm(lr.my_id, lr.my_name, false);
+                self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+                    .await;
+                return true;
+            }
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
