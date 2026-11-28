@@ -1,8 +1,11 @@
 <resources>
-    <!-- Kasyro: product name of the "Kasyro Podpora" build (was "RustDesk"). -->
-    <string name="app_name" translatable="false">Kasyro Podpora</string>
-    <!-- Kasyro: name of the accessibility service in Android settings (was "RustDesk Input"); the same in every language, the app's own texts quote it. -->
-    <string name="input_service_label" translatable="false">Kasyro Podpora – ovládání</string>
+    <!-- Kasyro: product name of the build (was "RustDesk"): "Kasyro Support" in English and every
+         language without its own values-XX, "Kasyro Podpora" in Czech (values-cs). Android picks it
+         by the device's language; the app's own texts (src/lang/en.rs, cs.rs) quote the same name. -->
+    <string name="app_name">Kasyro Support</string>
+    <!-- Kasyro: name of the accessibility service in Android settings (was "RustDesk Input"); the
+         app's own texts quote it (kasyro_input_text). -->
+    <string name="input_service_label">Kasyro Support – control</string>
     <string name="accessibility_service_description">Lets Kasyro support tap and type on this device for you while you share the screen with them. Nothing happens until you accept the connection.</string>
     <string name="foreground_service_special_use_subtype">Keeps the RustDesk remote desktop host available for authorized unattended connections and foreground notifications without starting screen capture before user approval.</string>
 </resources>

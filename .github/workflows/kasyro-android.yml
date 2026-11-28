@@ -1,9 +1,24 @@
-# Kasyro: build of the "Kasyro Podpora" Android APKs (arm64 + armv7) only, by hand
-# (Actions → "Kasyro Podpora Android" → Run workflow). The job is upstream's
-# build-rustdesk-android from flutter-build.yml (1.5.3) with: matrix without x86_64,
+# Kasyro: build of the "Kasyro Podpora" Android APK, by hand
+# (Actions → "Kasyro Podpora Android" → Run workflow). Based on upstream's
+# build-rustdesk-android from flutter-build.yml (1.5.3) with: arm64 + armv7 only (no x86),
 # the KASYRO_* repository variables baked into the Rust library by option_env!
-# (src/common.rs, apply_kasyro_build_config), APK names kasyro-podpora-*, and the result
-# uploaded as a workflow artifact instead of a GitHub release.
+# (src/common.rs, apply_kasyro_build_config), and the result uploaded as a workflow artifact
+# instead of a GitHub release.
+#
+# Two stages:
+#   build-rustdesk-android (matrix)  builds librustdesk.so for arm64-v8a and armeabi-v7a and
+#                                    uploads each as artifact librustdesk.so.<rust target>;
+#   build-universal-apk              puts both libraries into jniLibs, builds ONE universal APK
+#                                    (no --split-per-abi), signs it and uploads it.
+#
+# Result (the contract Kasyro's release script reads):
+#   artifact  kasyro-podpora-universal
+#   file      kasyro-podpora-<versionName>-universal-signed.apk (the only file in it)
+#   versionName = <VERSION>-kasyro.<run number>   e.g. 1.5.3-kasyro.72
+#   versionCode = 3000 + <run number>             above 2071, the split-per-ABI arm64 code of
+#                                                 1.5.3+71, so it installs over those builds
+# The run number belongs to this workflow file: renaming the file restarts it at 1 (and the
+# versionCode would fall). A re-run of the same run gives the same versions.
 #
 # Needs (Settings → Secrets and variables → Actions):
 #   variable KASYRO_SUPPORT_IDS          comma separated RustDesk IDs of the support devices
@@ -13,7 +28,8 @@
 #   secret   ANDROID_ALIAS               key alias
 #   secret   ANDROID_KEY_STORE_PASSWORD
 #   secret   ANDROID_KEY_PASSWORD
-# Without ANDROID_SIGNING_KEY the APKs are left unsigned (debug-signed by Gradle).
+# Without ANDROID_SIGNING_KEY the APK is left unsigned (debug-signed by Gradle) and uploaded
+# as kasyro-podpora-universal-unsigned instead.
 name: Kasyro Podpora Android
 
 on:
@@ -38,7 +54,7 @@ jobs:
 
   build-rustdesk-android:
     needs: [generate-bridge]
-    name: build rustdesk android apk ${{ matrix.job.target }}
+    name: build rustdesk lib ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
@@ -223,57 +239,163 @@ jobs:
           name: librustdesk.so.${{ matrix.job.target }}
           path: ./target/${{ matrix.job.target }}/release/liblibrustdesk.so
 
+  build-universal-apk:
+    needs: [generate-bridge, build-rustdesk-android]
+    name: build kasyro podpora universal apk
+    runs-on: ubuntu-24.04
+    env:
+      # SHA-256 of the release signing certificate. The Kasyro POS app trusts the installed
+      # Kasyro Podpora only with this certificate (PodporaChannel.kt CERT_SHA256), so a signed
+      # APK with any other certificate fails the job.
+      KASYRO_EXPECTED_CERT_SHA256: "0afde997536fc622340b41ac0867b48ae0a89b4ed72112726f9c8647a1d89f3e"
+    steps:
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+               clang \
+               cmake \
+               curl \
+               gcc-multilib \
+               git \
+               g++ \
+               g++-multilib \
+               libayatana-appindicator3-dev \
+               libasound2-dev \
+               libc6-dev \
+               libclang-dev \
+               libunwind-dev \
+               libgstreamer1.0-dev \
+               libgstreamer-plugins-base1.0-dev \
+               libgtk-3-dev \
+               libpulse-dev \
+               libva-dev \
+               libxcb-randr0-dev \
+               libxcb-shape0-dev \
+               libxcb-xfixes0-dev \
+               libxdo-dev \
+               libxfixes-dev \
+               llvm-dev \
+               nasm \
+               ninja-build \
+               openjdk-17-jdk-headless \
+               pkg-config \
+               tree \
+               unzip \
+               wget
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
+
+      - name: Patch flutter
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.ANDROID_FLUTTER_VERSION}} ]]; then
+            git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      # Gradle runs `cargo metadata` (flutter/android/app/build.gradle, rustls-platform-verifier),
+      # so cargo is needed here although nothing is compiled by it in this job.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: "rustfmt"
+
+      - name: Download arm64-v8a library
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: librustdesk.so.aarch64-linux-android
+          path: ./rustdesk-lib/aarch64-linux-android
+
+      - name: Download armeabi-v7a library
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: librustdesk.so.armv7-linux-androideabi
+          path: ./rustdesk-lib/armv7-linux-androideabi
+
+      - name: Set version
+        shell: bash
+        run: |
+          VERSION_NAME="${VERSION}-kasyro.${GITHUB_RUN_NUMBER}"
+          VERSION_CODE=$((3000 + GITHUB_RUN_NUMBER))
+          if [ ${#VERSION_NAME} -gt 32 ]; then
+            echo "::error::versionName ${VERSION_NAME} is longer than 32 characters"
+            exit 1
+          fi
+          echo "KASYRO_VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
+          echo "KASYRO_VERSION_CODE=${VERSION_CODE}" >> $GITHUB_ENV
+          echo "versionName=${VERSION_NAME} versionCode=${VERSION_CODE}"
+
       - name: Build rustdesk
         shell: bash
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
         run: |
+          set -e
           export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
           # Increase Gradle JVM memory for CI builds
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
           # temporary use debug sign config
           sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
-          case ${{ matrix.job.target }} in
-            aarch64-linux-android)
-              mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
-              cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
-              cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
-              # build flutter
-              pushd flutter
-              flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm64 --split-per-abi
-              mv build/app/outputs/flutter-apk/app-arm64-v8a-${{ matrix.job.reltype }}.apk ../kasyro-podpora-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
-            ;;
-            armv7-linux-androideabi)
-              mkdir -p ./flutter/android/app/src/main/jniLibs/armeabi-v7a
-              cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/
-              cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/librustdesk.so
-              # build flutter
-              pushd flutter
-              flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-arm --split-per-abi
-              mv build/app/outputs/flutter-apk/app-armeabi-v7a-${{ matrix.job.reltype }}.apk ../kasyro-podpora-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
-            ;;
-            x86_64-linux-android)
-              mkdir -p ./flutter/android/app/src/main/jniLibs/x86_64
-              cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
-              cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
-              # build flutter
-              pushd flutter
-              flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-x64 --split-per-abi
-              mv build/app/outputs/flutter-apk/app-x86_64-${{ matrix.job.reltype }}.apk ../kasyro-podpora-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
-            ;;
-            i686-linux-android)
-              mkdir -p ./flutter/android/app/src/main/jniLibs/x86
-              cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/i686-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86/
-              cp ./target/${{ matrix.job.target }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/x86/librustdesk.so
-              # build flutter
-              pushd flutter
-              flutter build apk "--${{ matrix.job.reltype }}" --target-platform android-x86 --split-per-abi
-              mv build/app/outputs/flutter-apk/app-x86-${{ matrix.job.reltype }}.apk ../kasyro-podpora-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk
-            ;;
-          esac
+          mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
+          cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
+          cp ./rustdesk-lib/aarch64-linux-android/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
+          mkdir -p ./flutter/android/app/src/main/jniLibs/armeabi-v7a
+          cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/arm-linux-androideabi/libc++_shared.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/
+          cp ./rustdesk-lib/armv7-linux-androideabi/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/armeabi-v7a/librustdesk.so
+          # build flutter: one APK for both ABIs (no --split-per-abi, so no per-ABI versionCode offset)
+          pushd flutter
+          flutter build apk --release --target-platform android-arm,android-arm64 \
+            --build-name "${KASYRO_VERSION_NAME}" --build-number "${KASYRO_VERSION_CODE}"
+          mv build/app/outputs/flutter-apk/app-release.apk ../kasyro-podpora-${KASYRO_VERSION_NAME}-universal.apk
           popd
-          mkdir -p signed-apk; pushd signed-apk
-          mv ../kasyro-podpora-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.apk .
+          # Both ABIs must be in the APK; an extra ABI directory (from a plugin) would make a
+          # device of that ABI pick it and miss librustdesk.so.
+          unzip -Z1 kasyro-podpora-${KASYRO_VERSION_NAME}-universal.apk 'lib/*' | sort
+          for abi in arm64-v8a armeabi-v7a; do
+            if ! unzip -l kasyro-podpora-${KASYRO_VERSION_NAME}-universal.apk "lib/${abi}/librustdesk.so" > /dev/null; then
+              echo "::error::lib/${abi}/librustdesk.so is missing from the APK"
+              exit 1
+            fi
+          done
+          EXTRA_ABIS=$(unzip -Z1 kasyro-podpora-${KASYRO_VERSION_NAME}-universal.apk 'lib/*' | cut -d/ -f2 | sort -u | grep -v -x -e arm64-v8a -e armeabi-v7a || true)
+          if [ -n "${EXTRA_ABIS}" ]; then
+            echo "::warning::APK also has native libraries for: ${EXTRA_ABIS} (without librustdesk.so)"
+          fi
+          mkdir -p signed-apk
+          mv kasyro-podpora-${KASYRO_VERSION_NAME}-universal.apk signed-apk/
 
       # https://github.com/r0adkll/sign-android-release/issues/84#issuecomment-1889636075
       - name: Setup sign tool version variable
@@ -297,16 +419,69 @@ jobs:
           # env.ANDROID_SIGN_TOOL_VERSION is set by Step "Setup sign tool version variable"
           BUILD_TOOLS_VERSION: ${{ env.ANDROID_SIGN_TOOL_VERSION }}
 
+      - name: Check and summarize APK
+        shell: bash
+        env:
+          SIGNED_APK: ${{ steps.sign-rustdesk.outputs.signedReleaseFile }}
+        run: |
+          set -e
+          BT=/usr/local/lib/android/sdk/build-tools/${ANDROID_SIGN_TOOL_VERSION}
+          if [ -n "${SIGNED_APK}" ]; then
+            APK="${SIGNED_APK}"
+            EXPECTED_FILE="kasyro-podpora-${KASYRO_VERSION_NAME}-universal-signed.apk"
+            if [ "$(basename "${APK}")" != "${EXPECTED_FILE}" ]; then
+              echo "::error::signed APK is $(basename "${APK}"), expected ${EXPECTED_FILE}"
+              exit 1
+            fi
+          else
+            APK="signed-apk/kasyro-podpora-${KASYRO_VERSION_NAME}-universal.apk"
+          fi
+          # The versions the APK actually carries must be the ones the contract promises.
+          # whole output first: `| head` under pipefail could kill aapt2 with SIGPIPE
+          "${BT}/aapt2" dump badging "${APK}" > badging.txt
+          BADGING=$(sed -n '1p' badging.txt)
+          echo "${BADGING}"
+          APK_CODE=$(echo "${BADGING}" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")
+          APK_NAME=$(echo "${BADGING}" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          if [ "${APK_CODE}" != "${KASYRO_VERSION_CODE}" ] || [ "${APK_NAME}" != "${KASYRO_VERSION_NAME}" ]; then
+            echo "::error::APK has versionName ${APK_NAME} / versionCode ${APK_CODE}, expected ${KASYRO_VERSION_NAME} / ${KASYRO_VERSION_CODE}"
+            exit 1
+          fi
+          APK_SIZE=$(stat -c %s "${APK}")
+          APK_SHA256=$(sha256sum "${APK}" | cut -d' ' -f1)
+          CERT_SHA256="(unsigned)"
+          if [ -n "${SIGNED_APK}" ]; then
+            "${BT}/apksigner" verify --print-certs "${APK}" | tee certs.txt
+            CERT_SHA256=$(grep -m1 'certificate SHA-256 digest:' certs.txt | sed 's/.*digest: *//')
+            if [ "${CERT_SHA256}" != "${KASYRO_EXPECTED_CERT_SHA256}" ]; then
+              echo "::error::signing certificate ${CERT_SHA256} is not the Kasyro release certificate ${KASYRO_EXPECTED_CERT_SHA256}"
+              exit 1
+            fi
+          fi
+          {
+            echo "### Kasyro Podpora universal APK"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| file | \`$(basename "${APK}")\` |"
+            echo "| versionName | \`${KASYRO_VERSION_NAME}\` |"
+            echo "| versionCode | \`${KASYRO_VERSION_CODE}\` |"
+            echo "| size | ${APK_SIZE} B |"
+            echo "| APK SHA-256 | \`${APK_SHA256}\` |"
+            echo "| signing certificate SHA-256 | \`${CERT_SHA256}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload signed APK
         if: env.ANDROID_SIGNING_KEY != null
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: kasyro-podpora-${{ env.VERSION }}-${{ matrix.job.arch }}.apk
-          path: ${{steps.sign-rustdesk.outputs.signedReleaseFile}}
+          name: kasyro-podpora-universal
+          path: ${{ steps.sign-rustdesk.outputs.signedReleaseFile }}
+          if-no-files-found: error
       - name: Upload unsigned APK
         if: env.ANDROID_SIGNING_KEY == null
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: kasyro-podpora-${{ env.VERSION }}-${{ matrix.job.arch }}-unsigned.apk
-          path: signed-apk/kasyro-podpora-${{ env.VERSION }}-${{ matrix.job.arch }}.apk
-
+          name: kasyro-podpora-universal-unsigned
+          path: signed-apk/kasyro-podpora-${{ env.KASYRO_VERSION_NAME }}-universal.apk
+          if-no-files-found: error
