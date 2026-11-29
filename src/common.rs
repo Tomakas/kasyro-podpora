@@ -2680,7 +2680,42 @@ pub fn apply_kasyro_build_config() {
         ] {
             builtin.insert(k.to_owned(), "Y".to_owned());
         }
+        drop(builtin);
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        kasyro_use_own_id();
     });
+}
+
+// Kasyro (desktop): an ID of its own, never the machine's. RustDesk derives a desktop ID from the
+// network card's MAC address (hbb_common Config::get_auto_id), so on a PC that also runs ordinary
+// RustDesk — the venue's own, a technician's — both apps claim the SAME ID with different keys.
+// The ID server then follows whichever registered last: the support device lands on the other
+// app ("Nesprávné heslo", "pk mismatch"), and the ID the till reports is not Podpora's. Found in
+// the first live trial on a notebook with RustDesk installed (29. 11. 2026). Podpora takes a
+// random ID instead, as on Android, kept in its own config from then on; a stored ID that is the
+// MAC one (Podpora 1.5.3-kasyro.1 / .2) is replaced once, with the key confirmed again.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn kasyro_machine_derived_id() -> Option<String> {
+    // The same computation as hbb_common Config::get_auto_id on the desktop.
+    let ma = mac_address::get_mac_address().ok()??;
+    let mut id = 0u32;
+    for x in &ma.bytes()[2..] {
+        id = (id << 8) | (*x as u32);
+    }
+    id &= 0x1FFFFFFF;
+    Some(id.to_string())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn kasyro_use_own_id() {
+    // Generates the MAC one when no ID is stored yet; replaced right below.
+    let id = Config::get_id();
+    if id.is_empty() || kasyro_machine_derived_id().as_deref() == Some(id.as_str()) {
+        Config::set_key_confirmed(false);
+        Config::update_id();
+        log::info!("Kasyro: own random ID instead of the machine-derived one");
+    }
 }
 
 pub fn load_custom_client() {
