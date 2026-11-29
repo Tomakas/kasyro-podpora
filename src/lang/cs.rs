@@ -846,5 +846,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("kasyro_waiting_auto_tip", "Podpora se připojí sama. Můžete se vrátit do Kasyra; kdykoli to tady ukončíte."),
         ("kasyro_notify_connected_tip", "Podpora vidí vaši obrazovku. Ukončit můžete tlačítkem níže."),
         ("kasyro_notify_control_tip", "Podpora chce klepat za vás. Klepněte sem a povolte ovládání."),
+        // Kasyro: the desktop "Kasyro Podpora" window (flutter/lib/desktop/pages/kasyro_desktop_support_page.dart).
+        ("kasyro_desktop_auto_until_{}_tip", "Podpora se může připojit sama do {}. Můžete se vrátit do Kasyra."),
+        ("kasyro_desktop_click_tip", "Podpora se připojí po vašem potvrzení: až se ozve, klikněte na „Přijmout“."),
+        ("kasyro_desktop_error", "Nepodařilo se připojit k serveru podpory."),
+        ("kasyro_desktop_error_tip", "Zkuste to prosím znovu z Kasyra. Toto okno zavřete tlačítkem „Ukončit podporu“."),
     ].iter().cloned().collect();
 }

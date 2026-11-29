@@ -8,6 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/windows_cm_window_position.dart';
+// Kasyro: the connection manager comes up without focus in the Kasyro Podpora build.
+import 'package:flutter_hbb/desktop/pages/kasyro_desktop_support_page.dart'
+    show kasyroDesktopBuild;
 import 'package:flutter_hbb/mobile/pages/home_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -317,7 +320,12 @@ class ChatModel with ChangeNotifier {
     if (_isShowCMSidePage) {
       _isShowCMSidePage = !_isShowCMSidePage;
       notifyListeners();
-      await windowManager.show();
+      // Kasyro: never activated (common.dart kasyroShowCmWindowNoActivate).
+      if (kasyroDesktopBuild()) {
+        await kasyroShowCmWindowNoActivate();
+      } else {
+        await windowManager.show();
+      }
       if (isWindows) {
         await setWindowsCmWindowBounds(kConnectionManagerWindowSizeClosedChat);
       } else {
@@ -333,7 +341,13 @@ class ChatModel with ChangeNotifier {
         client.unreadChatMessageCount.value = 0;
       }
       requestChatInputFocus();
-      await windowManager.show();
+      // Kasyro: a chat message from support opens this page by itself (showChatPage); it must
+      // not take the keyboard from the Kasyro POS app (common.dart kasyroShowCmWindowNoActivate).
+      if (kasyroDesktopBuild()) {
+        await kasyroShowCmWindowNoActivate();
+      } else {
+        await windowManager.show();
+      }
       if (isWindows) {
         await setWindowsCmWindowBounds(kConnectionManagerWindowSizeOpenChat);
       } else {

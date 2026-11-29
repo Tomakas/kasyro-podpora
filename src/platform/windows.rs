@@ -2172,6 +2172,11 @@ pub fn prepare_custom_client_update() -> ResultType<bool> {
 }
 
 pub fn get_license_from_exe_name() -> ResultType<CustomServer> {
+    // Kasyro: the server is baked in (src/common.rs apply_kasyro_build_config); a renamed file
+    // must not point Kasyro Podpora at another server.
+    if crate::common::kasyro_has_support_ids() {
+        bail!("Kasyro build: no server from the executable name");
+    }
     let mut exe = std::env::current_exe()?.to_str().unwrap_or("").to_owned();
     // if defined portable appname entry, replace original executable name with it.
     if let Ok(portable_exe) = std::env::var(PORTABLE_APPNAME_RUNTIME_ENV_KEY) {

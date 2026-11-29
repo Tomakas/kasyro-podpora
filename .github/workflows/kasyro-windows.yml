@@ -1,0 +1,343 @@
+# Kasyro: build of the portable "Kasyro Podpora" for Windows x64, by hand
+# (Actions → "Kasyro Podpora Windows" → Run workflow). Carved out of upstream's
+# build-for-windows-flutter from flutter-build.yml (1.5.3) the same way kasyro-android.yml was:
+# x64 only, the KASYRO_* repository variables baked into the Rust library by option_env!
+# (src/common.rs, apply_kasyro_build_config), the result uploaded as a workflow artifact instead
+# of a GitHub release. Left out: arm64, MSI, the printer and virtual display drivers,
+# RustDeskTempTopMostWindow (privacy mode is off in this build), upstream's signing through
+# res/job.py (Authenticode is done here through Microsoft Artifact Signing instead, below) and
+# the update metadata.
+#
+# The inner executable is renamed from rustdesk.exe to kasyro-podpora-app.exe before packing:
+# the portable launcher unpacks into %LOCALAPPDATA%\<inner exe name, lower case> and deletes that
+# whole folder when the version changes (libs/portable/src/main.rs app_dir_name / setup). With
+# rustdesk.exe it would share (and delete) a plain portable RustDesk's folder; with a name like
+# KasyroPodpora.exe it would delete %LOCALAPPDATA%\KasyroPodpora\, the folder of the request /
+# report contract with the Kasyro POS app. The two folders must never be the same.
+#
+# Result (the contract Kasyro's release script reads, scripts/podpora_release.sh --windows):
+#   artifact  kasyro-podpora-windows
+#   files     KasyroPodpora.exe   the portable launcher Kasyro downloads and starts
+#             version.txt         <VERSION>-kasyro.<run number>, e.g. 1.5.3-kasyro.12 (no newline)
+# The version is not inside the binary (it reports <VERSION>); Kasyro takes it from its manifest.
+# The run number belongs to this workflow file: renaming the file restarts it at 1.
+#
+# Authenticode (owner 29. 11.: Kasyro Podpora is signed like Kasyro itself): every unsigned .exe
+# and .dll of the unpacked folder is signed BEFORE packing, so the files the launcher unpacks are
+# signed too, then KasyroPodpora.exe itself; a step after it fails the run unless both are Valid.
+# Same Microsoft Artifact Signing account and profile as Kasyro's build.yml, signed in with
+# GitHub's OIDC token (no secret). This repository sends the IMMUTABLE subject
+# (gh api repos/Tomakas/kasyro-podpora/actions/oidc/customization/sub), so the App Registration
+# needs its own federated credential with subject
+#   repo:Tomakas@26833747/kasyro-podpora@1474336936:ref:refs/heads/kasyro
+# A run from any other branch fails at "Sign in to Azure". Unlike build.yml signing is not a
+# switch here: an unsigned remote-control tool is what Defender and Smart App Control stop, and
+# Kasyro starts this file on a till with nobody to click through a warning.
+# Setup: Kasyro POS docs/RUNBOOKS/RELEASE_SIGNING_RUNBOOK.md § 10.
+#
+# Needs (Settings → Secrets and variables → Actions), all non-empty or the run fails:
+#   variable KASYRO_SUPPORT_IDS          comma separated RustDesk IDs of the support devices
+#   variable KASYRO_RENDEZVOUS_SERVER    own ID/relay server host[:port]
+#   variable KASYRO_RS_PUB_KEY           that server's public key
+#   variable AZURE_TENANT_ID, AZURE_CLIENT_ID                       the App Registration
+#   variable ARTIFACT_SIGNING_ENDPOINT, ARTIFACT_SIGNING_ACCOUNT,
+#            ARTIFACT_SIGNING_PROFILE                               the signing account and profile
+name: Kasyro Podpora Windows
+
+on:
+  workflow_dispatch:
+
+env:
+  RUST_VERSION: "1.75"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VERSION: "1.5.3"
+  KASYRO_SUPPORT_IDS: "${{ vars.KASYRO_SUPPORT_IDS }}"
+  KASYRO_RENDEZVOUS_SERVER: "${{ vars.KASYRO_RENDEZVOUS_SERVER }}"
+  KASYRO_RS_PUB_KEY: "${{ vars.KASYRO_RS_PUB_KEY }}"
+  AZURE_TENANT_ID: "${{ vars.AZURE_TENANT_ID }}"
+  AZURE_CLIENT_ID: "${{ vars.AZURE_CLIENT_ID }}"
+  ARTIFACT_SIGNING_ENDPOINT: "${{ vars.ARTIFACT_SIGNING_ENDPOINT }}"
+  ARTIFACT_SIGNING_ACCOUNT: "${{ vars.ARTIFACT_SIGNING_ACCOUNT }}"
+  ARTIFACT_SIGNING_PROFILE: "${{ vars.ARTIFACT_SIGNING_PROFILE }}"
+
+jobs:
+  # An empty server means RustDesk's public servers, empty IDs mean no ID filter (src/common.rs),
+  # an empty signing variable an unsigned file: such a build must never come out of this workflow.
+  check-kasyro-variables:
+    name: check the Kasyro build variables
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail when a Kasyro build variable is empty
+        shell: bash
+        run: |
+          missing=""
+          for name in KASYRO_SUPPORT_IDS KASYRO_RENDEZVOUS_SERVER KASYRO_RS_PUB_KEY \
+              AZURE_TENANT_ID AZURE_CLIENT_ID ARTIFACT_SIGNING_ENDPOINT ARTIFACT_SIGNING_ACCOUNT \
+              ARTIFACT_SIGNING_PROFILE; do
+            if [ -z "$(printenv "$name" | tr -d '[:space:],')" ]; then
+              missing="${missing} ${name}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            echo "::error::empty repository variable(s):${missing}"
+            exit 1
+          fi
+          echo "the Kasyro build and signing variables are set"
+
+  generate-bridge:
+    needs: [check-kasyro-variables]
+    uses: ./.github/workflows/bridge.yml
+
+  build-windows:
+    needs: [check-kasyro-variables, generate-bridge]
+    name: build kasyro podpora windows x64
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225  # v2.12.0; https://github.com/subosito/flutter-action/issues/277
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      # https://github.com/flutter/flutter/issues/155685
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
+            git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: kasyro-windows-2022
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet x64-windows-static \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-x64-windows-static-rel-out.log" || true
+        shell: bash
+
+      - name: Set version
+        shell: bash
+        run: |
+          VERSION_NAME="${VERSION}-kasyro.${GITHUB_RUN_NUMBER}"
+          echo "KASYRO_VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
+          echo "version=${VERSION_NAME}"
+
+      - name: Build rustdesk
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/x64/runner/Release ./rustdesk
+          # Kasyro: the inner executable gets its own name (see the header of this file).
+          Rename-Item -Path ./rustdesk/rustdesk.exe -NewName kasyro-podpora-app.exe
+          if (Test-Path ./rustdesk/rustdesk.exe) { throw "rustdesk.exe is still there" }
+          if (-not (Test-Path ./rustdesk/kasyro-podpora-app.exe)) { throw "kasyro-podpora-app.exe is missing" }
+
+      - name: Check the inner executable starts
+        shell: powershell
+        run: |
+          $reportedVersion = (& ".\rustdesk\kasyro-podpora-app.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "kasyro-podpora-app --version exited with $LASTEXITCODE"
+          }
+          if ($reportedVersion -cne $env:VERSION) {
+            throw "kasyro-podpora-app reports version '$reportedVersion', expected '$env:VERSION'"
+          }
+
+      - name: Sign in to Azure (OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: List the unpacked binaries to sign
+        # Every .exe and .dll of the folder the launcher packs that carries no signature yet:
+        # kasyro-podpora-app.exe, librustdesk.dll, the Flutter engine, the plugins. A file that is
+        # already signed (by its vendor) is left alone, as in Kasyro's build.yml.
+        id: unsigned
+        shell: powershell
+        run: |
+          $files = Get-ChildItem -Path .\rustdesk -Recurse -Include *.exe,*.dll |
+            Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -eq 'NotSigned' } |
+            ForEach-Object { $_.FullName }
+          if (-not ($files | Where-Object { $_ -like '*\kasyro-podpora-app.exe' })) { Write-Output "::error::kasyro-podpora-app.exe is not among the unsigned binaries"; exit 1 }
+          $files | ForEach-Object { Write-Output "  $_" }
+          "files<<EOF" >> $env:GITHUB_OUTPUT
+          $files >> $env:GITHUB_OUTPUT
+          "EOF" >> $env:GITHUB_OUTPUT
+
+      - name: Sign the unpacked binaries
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ steps.unsigned.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Kasyro Podpora
+          description-url: https://kasyro.com
+
+      - name: find Runner.res
+        # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res
+        # Runner.rc does not contain actual version, but Runner.res does
+        continue-on-error: true
+        shell: bash
+        run: |
+          runner_res=$(find . -name "Runner.res");
+          if [ "$runner_res" == "" ]; then
+            echo "Runner.res: not found";
+          else
+            echo "Runner.res: $runner_res";
+            cp $runner_res ./libs/portable/Runner.res;
+            echo "list ./libs/portable/Runner.res";
+            ls -l ./libs/portable/Runner.res;
+          fi
+
+      - name: Build self-extracted executable
+        shell: bash
+        run: |
+          set -e
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/kasyro-podpora-app.exe
+          popd
+          mkdir -p ./kasyro-out
+          mv ./target/release/rustdesk-portable-packer.exe ./kasyro-out/KasyroPodpora.exe
+          printf '%s' "${KASYRO_VERSION_NAME}" > ./kasyro-out/version.txt
+
+      - name: Sign the executable
+        # Signed before the summary and the upload: Kasyro's release script hashes and signs the
+        # manifest over THIS file, so the hash a till checks is the hash of the signed file.
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\kasyro-out\KasyroPodpora.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Kasyro Podpora
+          description-url: https://kasyro.com
+
+      - name: Verify signatures
+        shell: powershell
+        run: |
+          $bad = Get-Item .\kasyro-out\KasyroPodpora.exe, .\rustdesk\kasyro-podpora-app.exe |
+            Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
+          if ($bad) { $bad | ForEach-Object { Write-Output "::error::not validly signed: $($_.FullName)" }; exit 1 }
+          Get-AuthenticodeSignature .\kasyro-out\KasyroPodpora.exe | Format-List Status, SignerCertificate
+
+      - name: Check and summarize the executable
+        shell: bash
+        run: |
+          set -e
+          EXE=./kasyro-out/KasyroPodpora.exe
+          if [ "$(head -c 2 "${EXE}")" != "MZ" ]; then
+            echo "::error::${EXE} is not a Windows executable"
+            exit 1
+          fi
+          # The launcher must unpack into %LOCALAPPDATA%\kasyro-podpora-app, never into
+          # %LOCALAPPDATA%\KasyroPodpora (the contract folder): the packed blob names its
+          # executable in plain text.
+          if ! grep -a -q 'kasyro-podpora-app\.exe' "${EXE}"; then
+            echo "::error::the packed executable is not kasyro-podpora-app.exe"
+            exit 1
+          fi
+          if [ "$(cat ./kasyro-out/version.txt)" != "${KASYRO_VERSION_NAME}" ]; then
+            echo "::error::version.txt does not hold ${KASYRO_VERSION_NAME}"
+            exit 1
+          fi
+          EXE_SIZE=$(wc -c < "${EXE}" | tr -d ' ')
+          EXE_SHA256=$(sha256sum "${EXE}" | cut -d' ' -f1)
+          {
+            echo "### Kasyro Podpora for Windows"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| file | \`KasyroPodpora.exe\` |"
+            echo "| version | \`${KASYRO_VERSION_NAME}\` |"
+            echo "| size | ${EXE_SIZE} B |"
+            echo "| SHA-256 | \`${EXE_SHA256}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the executable
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kasyro-podpora-windows
+          path: |
+            kasyro-out/KasyroPodpora.exe
+            kasyro-out/version.txt
+          if-no-files-found: error

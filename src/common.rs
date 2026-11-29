@@ -2540,8 +2540,10 @@ pub fn kasyro_has_support_ids() -> bool {
 
 // Kasyro: local option written by the Kasyro Podpora screen
 // (flutter/lib/mobile/pages/kasyro_support_page.dart) when the Kasyro POS app starts support
-// (action com.kasyro.podpora.START): milliseconds since the epoch until which a support device
-// may log in WITHOUT the customer's click. It still needs the current one-time password. The
+// (action com.kasyro.podpora.START; on the desktop
+// flutter/lib/desktop/pages/kasyro_desktop_support_page.dart when it takes request.json):
+// milliseconds since the epoch until which a support device may log in WITHOUT the customer's
+// click. It still needs the current one-time password. The
 // screen sets it 30 minutes ahead and clears it when support stops, when a support connection
 // ends and when the app is opened from the launcher. Empty, past or unparsable = off.
 pub const KASYRO_AUTO_ACCEPT_UNTIL: &str = "kasyro-auto-accept-until";
@@ -2585,6 +2587,9 @@ pub fn apply_kasyro_build_config() {
         hard.insert("conn-type".to_owned(), "incoming".to_owned());
         hard.insert("disable-ab".to_owned(), "Y".to_owned());
         hard.insert("disable-account".to_owned(), "Y".to_owned());
+        // Windows: portable only, never installed (no service, no kasyropodpora:// scheme);
+        // core_main.rs then drops a "--install" the portable wrapper may inject.
+        hard.insert("disable-installation".to_owned(), "Y".to_owned());
         drop(hard);
 
         let mut server = config::OVERWRITE_SETTINGS.write().unwrap();
@@ -2611,6 +2616,10 @@ pub fn apply_kasyro_build_config() {
             keys::OPTION_ENABLE_BLOCK_INPUT,
             keys::OPTION_ENABLE_LAN_DISCOVERY,
             keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION,
+            // Kasyro: no direct IP access around our server, no privacy mode (on Windows its
+            // "exclude from capture" and magnifier modes need no driver).
+            keys::OPTION_DIRECT_SERVER,
+            keys::OPTION_ENABLE_PRIVACY_MODE,
         ] {
             server.insert(k.to_owned(), "N".to_owned());
         }

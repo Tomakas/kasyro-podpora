@@ -312,5 +312,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("kasyro_waiting_auto_tip", "Support will connect by itself. You can go back to Kasyro; you can end it here at any time."),
         ("kasyro_notify_connected_tip", "Support can see your screen. You can end it with the button below."),
         ("kasyro_notify_control_tip", "Support wants to tap for you. Tap here and allow control."),
+        // Kasyro: the desktop "Kasyro Support" window (flutter/lib/desktop/pages/kasyro_desktop_support_page.dart).
+        ("kasyro_desktop_auto_until_{}_tip", "Support can connect by itself until {}. You can go back to Kasyro."),
+        ("kasyro_desktop_click_tip", "Support connects after you confirm: when it calls in, click “Accept”."),
+        ("kasyro_desktop_error", "Could not connect to the support server."),
+        ("kasyro_desktop_error_tip", "Please try again from Kasyro. Close this window with “End support”."),
     ].iter().cloned().collect();
 }

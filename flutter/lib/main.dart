@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
+// Kasyro: the single window of the Kasyro Podpora build on the desktop.
+import 'package:flutter_hbb/desktop/pages/kasyro_desktop_support_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_view_camera_screen.dart';
@@ -304,13 +306,30 @@ void runConnectionManagerScreen() async {
 }
 
 bool _isCmReadyToShow = false;
+// Kasyro: a showCmWindow of the Kasyro Podpora build is under way.
+bool _kasyroCmShowing = false;
 
 showCmWindow({bool isStartup = false}) async {
   if (isStartup) {
+    // Kasyro: always on top is set by kasyroShowCmWindowNoActivate (SWP_NOACTIVATE); the
+    // option's setAlwaysOnTop is a SetWindowPos that may activate.
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
+        size: kConnectionManagerWindowSizeClosedChat,
+        alwaysOnTop: kasyroDesktopBuild() ? null : true);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
+    // Kasyro: shown without being activated, so a connecting support device does not take the
+    // keyboard from the Kasyro POS app (a barcode scanner mid-sale). Sized and placed while still
+    // hidden: setSizeAlignment is a SetWindowPos without SWP_NOACTIVATE, harmless only then.
+    // LIVE TRIAL: confirm the focus stays in Kasyro and the window sits top right.
+    if (kasyroDesktopBuild()) {
+      await windowManager.setSizeAlignment(
+          kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+      await windowManager.setOpacity(1);
+      await kasyroShowCmWindowNoActivate();
+      _isCmReadyToShow = true;
+      return;
+    }
     await Future.wait([
       windowManager.show(),
       windowManager.focus(),
@@ -321,6 +340,26 @@ showCmWindow({bool isStartup = false}) async {
         kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
+    // Kasyro: back from hideCmWindow (which never minimizes in this build) without focus()
+    // and without the minimize / restore round trip, which activates the window. The window is
+    // still hidden while it is sized; kasyroShowCmWindowNoActivate shows it.
+    // One at a time (the client poll and a login both call this): a second run's
+    // setSizeAlignment must not land on the window the first one already showed.
+    if (kasyroDesktopBuild()) {
+      if (_kasyroCmShowing) return;
+      _kasyroCmShowing = true;
+      try {
+        if (await windowManager.getOpacity() != 1) {
+          await windowManager.setOpacity(1);
+          await windowManager.setSizeAlignment(
+              kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+          await kasyroShowCmWindowNoActivate();
+        }
+      } finally {
+        _kasyroCmShowing = false;
+      }
+      return;
+    }
     if (await windowManager.getOpacity() != 1) {
       await windowManager.setOpacity(1);
       await windowManager.focus();
@@ -339,14 +378,16 @@ hideCmWindow({bool isStartup = false}) async {
     windowManager.setOpacity(0);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
-    await windowManager.minimize();
+    // Kasyro: never left minimized, so a later show needs no restore (which activates it).
+    if (!kasyroDesktopBuild()) await windowManager.minimize();
     await windowManager.hide();
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
     if (await windowManager.getOpacity() != 0) {
       await windowManager.setOpacity(0);
       bind.mainHideDock();
-      await windowManager.minimize();
+      // Kasyro: not minimized, so showing it again needs no restore (which activates it).
+      if (!kasyroDesktopBuild()) await windowManager.minimize();
       await windowManager.hide();
     }
   }
@@ -504,7 +545,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           darkTheme: MyTheme.darkTheme,
           themeMode: MyTheme.currentThemeMode(),
           home: isDesktop
-              ? const DesktopTabPage()
+              // Kasyro: the desktop Kasyro Podpora build = one "Kasyro Podpora" window.
+              ? (kasyroDesktopBuild()
+                  ? const KasyroDesktopSupportPage()
+                  : const DesktopTabPage())
               : isWeb
                   ? WebHomePage()
                   // Kasyro: incoming-only Android build = one "Povolit podporu" screen.

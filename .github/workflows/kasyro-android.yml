@@ -20,10 +20,11 @@
 # The run number belongs to this workflow file: renaming the file restarts it at 1 (and the
 # versionCode would fall). A re-run of the same run gives the same versions.
 #
-# Needs (Settings → Secrets and variables → Actions):
+# Needs (Settings → Secrets and variables → Actions); the three variables must be non-empty or
+# the run fails (check-kasyro-variables):
 #   variable KASYRO_SUPPORT_IDS          comma separated RustDesk IDs of the support devices
-#   variable KASYRO_RENDEZVOUS_SERVER    own ID/relay server host[:port]; empty = RustDesk public
-#   variable KASYRO_RS_PUB_KEY           that server's public key; empty with an empty server
+#   variable KASYRO_RENDEZVOUS_SERVER    own ID/relay server host[:port]
+#   variable KASYRO_RS_PUB_KEY           that server's public key
 #   secret   ANDROID_SIGNING_KEY         base64 of the release keystore (.jks)
 #   secret   ANDROID_ALIAS               key alias
 #   secret   ANDROID_KEY_STORE_PASSWORD
@@ -49,7 +50,29 @@ env:
   KASYRO_RS_PUB_KEY: "${{ vars.KASYRO_RS_PUB_KEY }}"
 
 jobs:
+  # An empty server means RustDesk's public servers, empty IDs mean no ID filter (src/common.rs):
+  # such a build must never come out of this workflow.
+  check-kasyro-variables:
+    name: check the Kasyro build variables
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail when a Kasyro build variable is empty
+        shell: bash
+        run: |
+          missing=""
+          for name in KASYRO_SUPPORT_IDS KASYRO_RENDEZVOUS_SERVER KASYRO_RS_PUB_KEY; do
+            if [ -z "$(printenv "$name" | tr -d '[:space:],')" ]; then
+              missing="${missing} ${name}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            echo "::error::empty repository variable(s):${missing}"
+            exit 1
+          fi
+          echo "KASYRO_SUPPORT_IDS, KASYRO_RENDEZVOUS_SERVER and KASYRO_RS_PUB_KEY are set"
+
   generate-bridge:
+    needs: [check-kasyro-variables]
     uses: ./.github/workflows/bridge.yml
 
   build-rustdesk-android:

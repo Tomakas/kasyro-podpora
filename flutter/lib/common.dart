@@ -11,6 +11,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+// Kasyro: the connection manager comes up without focus in the Kasyro Podpora build.
+import 'package:flutter_hbb/desktop/pages/kasyro_desktop_support_page.dart'
+    show kasyroDesktopBuild;
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -735,6 +738,20 @@ Future<void> windowOnTop(int? id) async {
     return;
   }
   print("Bring window '$id' on top");
+  // Kasyro: the connection manager of Kasyro Podpora comes up without being activated, so a
+  // connecting support device does not take the keyboard from the Kasyro POS app. A hidden
+  // window is left to showCmWindow (main.dart), which sizes it while still hidden and then
+  // shows it: shown here first, its later setSizeAlignment would be a SetWindowPos without
+  // SWP_NOACTIVATE on a visible window. A visible one (also minimized, e.g. by cmHiddenTimer)
+  // is restored and put on top without activation.
+  if (id == null &&
+      desktopType == DesktopType.cm &&
+      kasyroDesktopBuild()) {
+    if (await windowManager.isVisible()) {
+      await kasyroShowCmWindowNoActivate();
+    }
+    return;
+  }
   if (id == null) {
     // main window
     if (stateGlobal.isMinimized) {
@@ -749,6 +766,25 @@ Future<void> windowOnTop(int? id) async {
       ..show();
     rustDeskWinManager.call(WindowType.Main, kWindowEventShow, {"id": id});
   }
+}
+
+/// Kasyro: shows the connection manager window of the Kasyro Podpora build (in its --cm
+/// process) WITHOUT activating it — restored if minimized, always on top — so the Kasyro POS
+/// app keeps the keyboard (a barcode scanner mid-sale). Never windowManager.show() / focus() /
+/// restore() here: at the pinned window_manager commit they activate the window on Windows
+/// whatever `inactive` says. On Windows through Win32 (native/win32.dart
+/// kasyroShowOwnWindowNoActivate); elsewhere (no such build yet) show(inactive: true).
+///
+/// LIVE TRIAL: confirm that the focus stays in Kasyro when support connects, when a second
+/// support device connects and when support opens the chat.
+Future<void> kasyroShowCmWindowNoActivate() async {
+  if (isWindows) {
+    if (!kasyroShowOwnWindowNoActivate()) {
+      debugPrint("kasyro: connection manager window not found, not shown");
+    }
+    return;
+  }
+  await windowManager.show(inactive: true);
 }
 
 typedef DialogBuilder = CustomAlertDialog Function(
