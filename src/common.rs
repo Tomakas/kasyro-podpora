@@ -2533,6 +2533,16 @@ pub const KASYRO_RS_PUB_KEY: &str = match option_env!("KASYRO_RS_PUB_KEY") {
 // support (kasyro_auto_accept_active) needs the password only.
 pub const KASYRO_PASSWORD_AND_CLICK: bool = true;
 
+// Kasyro: on the desktop every incoming session goes through our relay (owner, 29. 11. 2026).
+// A TCP punch, an IPv6 punch and a WebRTC answer each open a socket that listens on every
+// interface, and the first one makes Windows Defender Firewall ask the person at the till whether
+// to allow "Kasyro Podpora" on the network — a dialog that wants an administrator to allow and
+// that nobody at a till should have to read. Relayed, the app only ever dials out (to our ID
+// server and our relay), so the firewall has nothing to ask. Costs: every session's picture runs
+// through our server. Android keeps the punch: no firewall asks there, and its sessions work.
+// The places it decides: src/rendezvous_mediator.rs handle_punch_hole and handle_intranet.
+pub const KASYRO_RELAY_ONLY: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
+
 // Kasyro: true when the build carries at least one support device ID.
 pub fn kasyro_has_support_ids() -> bool {
     KASYRO_SUPPORT_IDS.split(',').any(|x| !x.trim().is_empty())
