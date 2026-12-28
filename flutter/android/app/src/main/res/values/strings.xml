@@ -6,6 +6,5 @@
     <!-- Kasyro: name of the accessibility service in Android settings (was "RustDesk Input"); the
          app's own texts quote it (kasyro_input_text). -->
     <string name="input_service_label">Kasyro Support – control</string>
-    <string name="accessibility_service_description">Lets Kasyro support tap and type on this device for you while you share the screen with them. Nothing happens until you accept the connection.</string>
-    <string name="foreground_service_special_use_subtype">Keeps the RustDesk remote desktop host available for authorized unattended connections and foreground notifications without starting screen capture before user approval.</string>
+    <string name="accessibility_service_description">Lets Kasyro support tap and type on this device for you while you share the screen with them. Support can connect only when you ask for help.</string>
 </resources>

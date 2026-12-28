@@ -6,45 +6,44 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+    <!-- Kasyro: screen and touch only, started by the person at the device. No sound, camera,
+         window over other apps, start at boot or battery exemption; `remove` also keeps out what
+         a plugin's manifest would bring in (qr_code_scanner: CAMERA). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" tools:node="remove" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <intent>
             <!-- https://developer.android.com/training/package-visibility/use-cases#open-urls-custom-tabs -->
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
+        <!-- Kasyro: the till that starts this app. Without it Android 11+ hides who made the
+             callback of a START (KasyroCaller.kt) and every till would be refused. -->
+        <package android:name="com.kasyro.pos" />
+        <package android:name="com.kasyro.pos.test" />
     </queries>
 
-    <!-- Kasyro: app label and accessibility service label come from res/values/strings.xml. -->
+    <!-- Kasyro: app label and accessibility service label come from res/values/strings.xml.
+         No backup and no copy to a new device: the device number and its key must stay unique. -->
     <application
         android:name=".MainApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true">
-
-        <receiver
-            android:name=".BootReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter android:priority="1000">
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-                <!--ACTION_BOOT_COMPLETED for debug test on no root device-->
-                <action android:name="com.carriez.flutter_hbb.DEBUG_BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
 
         <service
             android:name=".InputService"
@@ -82,19 +81,11 @@
                 <action android:name="com.kasyro.podpora.START" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
-            <!-- Kasyro: shows the "Povolte ovládání" explanation of a running support session
+            <!-- Kasyro: shows the "Povolit podpoře ovládání?" screen of a running support session
                  (after the "needs_control" status); does nothing else. -->
             <intent-filter>
                 <action android:name="com.kasyro.podpora.CONTROL" />
                 <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-
-            <!-- Intent for deep linking-->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="rustdesk" />
             </intent-filter>
         </activity>
 
@@ -103,19 +94,12 @@
             android:excludeFromRecents="true"
             android:theme="@style/Transparent" />
 
+        <!-- Kasyro: in the foreground only while the screen is shared (MainService.kt). -->
         <service
             android:name=".MainService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="specialUse|mediaProjection|microphone">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="@string/foreground_service_special_use_subtype" />
-        </service>
-
-        <service
-            android:name=".FloatingWindowService"
-            android:enabled="true" />
+            android:foregroundServiceType="mediaProjection" />
 
         <!--
  Don't delete the meta-data below.

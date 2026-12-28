@@ -379,6 +379,16 @@ pub fn close(id: i32) {
     };
 }
 
+// Kasyro: every open connection, for an end without a UI (flutter_ffi.rs FFI_stopService).
+#[cfg(target_os = "android")]
+pub fn close_all() {
+    for client in CLIENTS.read().unwrap().values() {
+        if !client.disconnected {
+            allow_err!(client.tx.send(Data::Close));
+        }
+    }
+}
+
 /// Like `close`, but says the CM's WINDOW closed rather than a person disconnecting this peer.
 /// See `ipc::Data::CmWindowClosed`.
 #[cfg(target_os = "linux")]

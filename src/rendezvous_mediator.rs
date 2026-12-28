@@ -1115,6 +1115,7 @@ impl RendezvousMediator {
         // every interface, the very thing KASYRO_RELAY_ONLY keeps the firewall from asking about.
         let webrtc_viable = !ph.webrtc_sdp_offer.is_empty()
             && !crate::common::KASYRO_RELAY_ONLY
+            && !crate::common::KASYRO_NO_PUBLIC_STUN
             && !Config::is_proxy()
             && (!webrtc_relay_only || WebRTCStream::has_turn_server());
         let webrtc_sdp_answer = if webrtc_viable {

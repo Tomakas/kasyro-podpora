@@ -52,6 +52,39 @@ class MainActivity : FlutterActivity() {
         private var _rdClipboardManager: RdClipboardManager? = null
         val rdClipboardManager: RdClipboardManager?
             get() = _rdClipboardManager;
+
+        // Kasyro: the request from the Kasyro POS app (see KasyroContract.kt). It outlives this
+        // activity: MainService reports "stopped" when no UI is left to do it.
+        private var kasyroCallback: PendingIntent? = null
+        private var kasyroRequestId: String? = null
+
+        // Kasyro: answers the caller; a failed send (Kasyro gone) only drops the callback.
+        fun sendKasyroStatus(context: Context, status: String, id: String?, password: String?) {
+            val callback = kasyroCallback ?: return
+            val fillIn = Intent().apply {
+                putExtra(KasyroContract.EXTRA_STATUS, status)
+                if (!id.isNullOrEmpty()) putExtra(KasyroContract.EXTRA_ID, id)
+                if (!password.isNullOrEmpty()) putExtra(KasyroContract.EXTRA_PASSWORD, password)
+                kasyroRequestId?.let { putExtra(KasyroContract.EXTRA_REQUEST_ID, it) }
+                try {
+                    @Suppress("DEPRECATION")
+                    putExtra(KasyroContract.EXTRA_VERSION,
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName)
+                } catch (e: Exception) {
+                    Log.w("mMainActivity", "Kasyro: no versionName")
+                }
+            }
+            try {
+                callback.send(context, 0, fillIn)
+            } catch (e: PendingIntent.CanceledException) {
+                Log.w("mMainActivity", "Kasyro callback cancelled")
+                kasyroCallback = null
+            }
+            if (status in KasyroContract.FINAL_STATUSES) {
+                kasyroCallback = null
+                kasyroRequestId = null
+            }
+        }
     }
 
     private val channelTag = "mChannel"
@@ -79,9 +112,10 @@ class MainActivity : FlutterActivity() {
 
     private var isAudioStart = false
 
-    // Kasyro: the request from the Kasyro POS app (see KasyroContract.kt).
-    private var kasyroCallback: PendingIntent? = null
-    private var kasyroRequestId: String? = null
+    // Kasyro: this activity's own channel; the shared one may already belong to a newer activity.
+    private var ownMethodChannel: MethodChannel? = null
+
+    // Kasyro: a START not handled by the Flutter page yet.
     private var kasyroStartPending = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
 
@@ -96,6 +130,7 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             channelTag
         )
+        ownMethodChannel = flutterMethodChannel
         initFlutterChannel(flutterMethodChannel!!)
         thread {
             try {
@@ -264,6 +299,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         documentPicker.close()
         Log.e(logTag, "onDestroy")
+        // Kasyro: no UI answers on this channel any more; MainService.kasyroEnd() relies on it.
+        if (flutterMethodChannel === ownMethodChannel) flutterMethodChannel = null
         // The process can outlive the UI whenever something keeps it alive:
         // MainService, or the accessibility InputService on its own. Only the
         // former gets onTaskRemoved, so close outgoing sessions here too,
@@ -300,47 +337,23 @@ class MainActivity : FlutterActivity() {
         if (takeKasyroIntent(intent)) {
             flutterMethodChannel?.invokeMethod("kasyro_start", null)
         } else if (intent.action == KasyroContract.ACTION_CONTROL) {
-            // Kasyro: the "Povolte ovládání" notification, or Kasyro after "needs_control".
+            // Kasyro: the "Podpora vás žádá…" notification, or Kasyro after "needs_control".
             flutterMethodChannel?.invokeMethod("kasyro_show_control", null)
         }
     }
 
-    // Kasyro: remembers the caller's callback; true when the intent is a Kasyro START.
+    // Kasyro: remembers the till's callback; true when the intent is a START from the till.
+    // MainActivity is exported, so anybody may send START: one without the till's own callback
+    // (KasyroCaller.kt) only opens the app like the launcher does — nothing is reported to it and
+    // support still needs „Přijmout".
     private fun takeKasyroIntent(intent: Intent?): Boolean {
         if (intent?.action != KasyroContract.ACTION_START) return false
-        @Suppress("DEPRECATION")
-        kasyroCallback = intent.getParcelableExtra(KasyroContract.EXTRA_CALLBACK)
+        // Opened again from the list of recent apps: the old intent, not a new request.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
+        kasyroCallback = KasyroCaller.tillCallback(this, intent) ?: return false
         kasyroRequestId = intent.getStringExtra(KasyroContract.EXTRA_REQUEST_ID)
         kasyroStartPending = true
         return true
-    }
-
-    // Kasyro: answers the caller; a failed send (Kasyro gone) only drops the callback.
-    private fun sendKasyroStatus(status: String, id: String?, password: String?) {
-        val callback = kasyroCallback ?: return
-        val fillIn = Intent().apply {
-            putExtra(KasyroContract.EXTRA_STATUS, status)
-            if (!id.isNullOrEmpty()) putExtra(KasyroContract.EXTRA_ID, id)
-            if (!password.isNullOrEmpty()) putExtra(KasyroContract.EXTRA_PASSWORD, password)
-            kasyroRequestId?.let { putExtra(KasyroContract.EXTRA_REQUEST_ID, it) }
-            try {
-                @Suppress("DEPRECATION")
-                putExtra(KasyroContract.EXTRA_VERSION,
-                    packageManager.getPackageInfo(packageName, 0).versionName)
-            } catch (e: Exception) {
-                Log.w(logTag, "Kasyro: no versionName")
-            }
-        }
-        try {
-            callback.send(this, 0, fillIn)
-        } catch (e: PendingIntent.CanceledException) {
-            Log.w(logTag, "Kasyro callback cancelled")
-            kasyroCallback = null
-        }
-        if (status in KasyroContract.FINAL_STATUSES) {
-            kasyroCallback = null
-            kasyroRequestId = null
-        }
     }
 
     private fun initFlutterChannel(flutterMethodChannel: MethodChannel) {
@@ -357,7 +370,7 @@ class MainActivity : FlutterActivity() {
                 "kasyro_report" -> {
                     val status = call.argument<String>("status") ?: ""
                     if (status.isNotEmpty()) sendKasyroStatus(
-                        status, call.argument<String>("id"), call.argument<String>("password"))
+                        this, status, call.argument<String>("id"), call.argument<String>("password"))
                     result.success(true)
                 }
                 // Kasyro: back to Kasyro (support started, accepted or explained; the service
@@ -365,8 +378,17 @@ class MainActivity : FlutterActivity() {
                 "kasyro_to_back" -> {
                     result.success(moveTaskToBack(true))
                 }
+                // Kasyro: help is awaited or running (kasyro_support_page.dart _updateKeepScreenOn).
+                "kasyro_keep_screen_on" -> {
+                    if (call.arguments == true) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    result.success(true)
+                }
                 // Kasyro: support needs control. Try to come to the front (Android 10+ may block
-                // this from the background) and post the "Povolte ovládání" notification.
+                // this from the background) and post the notification that leads here.
                 "kasyro_to_front" -> {
                     try {
                         startActivity(Intent(this, MainActivity::class.java).apply {
@@ -1114,18 +1136,5 @@ class MainActivity : FlutterActivity() {
         } else {
             Log.d(logTag, "onVoiceCallClosed success")
         }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        val disableFloatingWindow = FFI.getLocalOption("disable-floating-window") == "Y"
-        if (!disableFloatingWindow && MainService.isReady) {
-            startService(Intent(this, FloatingWindowService::class.java))
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        stopService(Intent(this, FloatingWindowService::class.java))
     }
 }

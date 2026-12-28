@@ -678,6 +678,8 @@ class ServerModel with ChangeNotifier {
   scrollToBottom() {
     if (isDesktop) return;
     Future.delayed(Duration(milliseconds: 200), () {
+      // Kasyro: only upstream's ServerPage has the scrolled list; the Kasyro screen has none.
+      if (!controller.hasClients) return;
       controller.animateTo(controller.position.maxScrollExtent,
           duration: Duration(milliseconds: 200),
           curve: Curves.fastLinearToSlowEaseIn);
@@ -762,7 +764,11 @@ class ServerModel with ChangeNotifier {
         _clients[index].inVoiceCall = client.inVoiceCall;
         _clients[index].incomingVoiceCall = client.incomingVoiceCall;
         if (client.incomingVoiceCall) {
-          if (isAndroid) {
+          if (isAndroid && bind.isIncomingOnly()) {
+            // Kasyro: no sound in this build (no microphone permission): declined, nobody asked.
+            // Not handleVoiceCall(): it would cancel the "Podpora je připojená" notification.
+            bind.cmHandleIncomingVoiceCall(id: client.id, accept: false);
+          } else if (isAndroid) {
             showVoiceCallDialog(client);
           } else {
             // Has incoming phone call, let's set the window on top.

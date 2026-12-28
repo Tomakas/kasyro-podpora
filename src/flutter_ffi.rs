@@ -3115,6 +3115,21 @@ pub mod server_side {
         crate::rendezvous_mediator::RendezvousMediator::restart();
     }
 
+    // Kasyro: ends support when no UI is left to do it (MainService.kt kasyroEnd). The same as
+    // kasyro_support_page.dart _stop(): no more coming in without the click, open connections
+    // closed, off the ID server.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_stopService(_env: JNIEnv, _class: JClass) {
+        log::debug!("stopService from jvm");
+        config::LocalConfig::set_option(
+            crate::common::KASYRO_AUTO_ACCEPT_UNTIL.into(),
+            "".into(),
+        );
+        crate::ui_cm_interface::close_all();
+        config::Config::set_option("stop-service".into(), "Y".into());
+        crate::rendezvous_mediator::RendezvousMediator::restart();
+    }
+
     #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_translateLocale(
         env: JNIEnv,

@@ -1268,7 +1268,8 @@ pub fn get_custom_rendezvous_server(custom: String) -> String {
 
 #[inline]
 pub fn get_api_server(api: String, custom: String) -> String {
-    if Config::no_register_device() {
+    // Kasyro: see KASYRO_NO_API_SERVER.
+    if KASYRO_NO_API_SERVER || Config::no_register_device() {
         return "".to_owned();
     }
     let mut res = get_api_server_(api, custom);
@@ -2543,6 +2544,20 @@ pub const KASYRO_PASSWORD_AND_CLICK: bool = true;
 // The places it decides: src/rendezvous_mediator.rs handle_punch_hole and handle_intranet.
 pub const KASYRO_RELAY_ONLY: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
 
+// Kasyro: no API server. RustDesk derives one from the ID server (http://<host>:21114) and sends it
+// the device's name, system, processor and memory, a heartbeat and connection records over plain
+// HTTP; our server has none. get_api_server is the only place that names it, and with an empty
+// address no caller can send anything.
+pub const KASYRO_NO_API_SERVER: bool = true;
+
+// Kasyro: no question to public STUN servers (Cloudflare, Google, antisip, Nextcloud) about this
+// device's own address. They serve only a direct connection over IPv6 or WebRTC, and our ID server
+// (hbbs 1.1.12) passes neither between the two sides; IPv4 is worked out with our own server.
+// Needed again only with an ID server that passes `socket_addr_v6` / `webrtc_sdp_offer` on - then
+// better with a STUN server of our own, and the privacy policy has to say so.
+// The places it decides: test_ipv6 here, src/rendezvous_mediator.rs handle_punch_hole.
+pub const KASYRO_NO_PUBLIC_STUN: bool = true;
+
 // Kasyro: true when the build carries at least one support device ID.
 pub fn kasyro_has_support_ids() -> bool {
     KASYRO_SUPPORT_IDS.split(',').any(|x| !x.trim().is_empty())
@@ -3016,6 +3031,10 @@ async fn test_bind_ipv6() -> ResultType<SocketAddr> {
 }
 
 pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
+    // Kasyro: see KASYRO_NO_PUBLIC_STUN.
+    if KASYRO_NO_PUBLIC_STUN {
+        return None;
+    }
     {
         // One look and one claim of the minute, under one lock: two connections arriving
         // together would otherwise both find it over and both probe.

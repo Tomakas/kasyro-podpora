@@ -2,25 +2,28 @@
 //
 // Opened from the launcher: one button "Povolit podporu" → the system screen-sharing prompt →
 // "Čekám na podporu" with the device ID; every connection needs the one-time password AND the
-// customer's "Přijmout".
+// customer's "Přijmout". The very first start on Android 13+, from here or from Kasyro, asks for
+// notifications first, once.
 //
 // Started by the Kasyro POS app (action com.kasyro.podpora.START, see KasyroContract.kt): no
-// button, no accessibility question — straight to the system screen-sharing prompt (the very
-// first time on Android 13+ the notification prompt comes before it, once); then "ready" is
-// reported and the app moves to the back, so Kasyro stays in front. For 30 minutes, until
+// button, no accessibility question — straight to the system screen-sharing prompt; then "ready"
+// is reported and the app moves to the back, so Kasyro stays in front. For 30 minutes, until
 // support stops or until a support connection ends, a support device that presents the current
 // one-time password comes in without "Přijmout" (kasyro-auto-accept-until, read by
 // src/server/connection.rs). While connected, the notification "Podpora je připojená" carries
 // "Ukončit podporu" (MainService.kt). Every state change is reported back ("kasyro_report").
 //
-// Remote control (the accessibility service) is asked for on demand only: when the support
-// side first tries to tap or type while it is off (MainService.kt "kasyro_needs_control"), the
-// app reports "needs_control", tries to come to the front with the explanation and posts a
-// notification leading to it. Viewing works without it.
+// Remote control (the accessibility service) is never asked for by itself: the customer opens
+// "Povolit ovládání" on the first screen, or the support side first tries to tap or type while
+// it is off (MainService.kt "kasyro_needs_control") — then the app reports "needs_control",
+// tries to come to the front and posts a notification leading here. Both ways show the same
+// screen "Povolit podpoře ovládání?" BEFORE Android's settings (Google Play's prominent
+// disclosure): only "Souhlasím a otevřít nastavení" opens them; "Ne, jen sdílet obrazovku" and
+// Back do not. Viewing works without it.
 //
 // Deliberately skipped compared to upstream's ServerModel.toggleService(): the log-folder
 // picker, the file-transfer folder dialog, the "display over other apps" prompt and the
-// "service will start" warning (and the notification prompt outside the first Kasyro start).
+// "service will start" warning.
 // The scam warning is skipped only when the build carries support IDs (id-whitelist,
 // src/common.rs). Replaces upstream's HomePage only in this build (main.dart).
 
@@ -28,6 +31,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../common.dart';
 import '../../consts.dart';
@@ -53,8 +57,18 @@ bool kasyroHasSupportWhitelist() =>
 const String _kAutoAcceptUntil = "kasyro-auto-accept-until";
 const Duration _kAutoAcceptWindow = Duration(minutes: 30);
 
-/// Kasyro: the notification permission is asked at most once, on the first Kasyro start.
+/// Kasyro: how long the screen stays on while nobody is connected yet.
+const Duration _kKeepScreenOnWaiting = Duration(minutes: 30);
+
+// Reports "alive" to Kasyro when nothing else was reported for this many ticks (one a second).
+const int _kAliveTicks = 10;
+
+/// Kasyro: the notification permission is asked at most once, on the first start.
 const String _kNotificationsAsked = "kasyro-notifications-asked";
+
+const String _kSourceUrl = "https://github.com/Tomakas/kasyro-podpora";
+const String _kLicenceUrl =
+    "https://github.com/Tomakas/kasyro-podpora/blob/kasyro/LICENCE";
 
 class KasyroSupportPage extends StatefulWidget {
   const KasyroSupportPage({Key? key}) : super(key: key);
@@ -76,10 +90,17 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
   bool _reportedConnected = false;
   // The one-time password last sent with "ready"; a rotation sends "ready" again.
   String _reportedPassword = "";
-  // The accessibility explanation is shown (on demand), and it was already asked for during
-  // this support connection.
+  int _ticksSinceReport = 0;
+  // The consent screen for control is shown — opened by the customer on the first screen, or on
+  // demand — and it was already asked for during this support connection.
   bool _showControl = false;
+  bool _controlByCustomer = false;
   bool _controlAsked = false;
+  // The screen stays on while this app is in front and support is awaited or connected: a
+  // device asleep shows support a black picture. Waiting counts from the start of the request,
+  // or from the end of the last connection.
+  DateTime _waitingSince = DateTime.now();
+  bool _screenKeptOn = false;
   // The notification prompt is up: completes once it went away (the app resumed after it).
   Completer<void>? _promptGone;
   bool _promptPaused = false;
@@ -149,7 +170,10 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
   }
 
   Future<void> _report(String status) async {
-    if (!_fromKasyro) return;
+    // "stopped" always: after this screen was closed and opened again, only MainActivity knows
+    // whether a till still waits for the end.
+    if (!_fromKasyro && status != "stopped") return;
+    _ticksSinceReport = 0;
     final password = await bind.mainGetTemporaryPassword();
     if (status == "ready") _reportedPassword = password;
     gFFI.invokeMethod("kasyro_report",
@@ -180,15 +204,26 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
     return until > DateTime.now().millisecondsSinceEpoch;
   }
 
-  void _begin({bool fromKasyro = false}) {
+  Future<void> _begin({bool fromKasyro = false}) async {
+    if (_controlByCustomer) _closeControl();
     if (fromKasyro) {
       _fromKasyro = true;
       // A new request from Kasyro: report "ready" again even if sharing already runs.
+      // and "connected" after it.
       _reportedReady = false;
+      _reportedConnected = false;
       _controlAsked = false;
-      _armAutoAccept();
     }
+    if (_sm.isStart && !_sm.mediaOk) {
+      // Android's prompt is unanswered: a second START closes it without an answer
+      // (CLEAR_TOP). Begin again.
+      _requested = false;
+      await _sm.stopService();
+      if (!mounted) return;
+    }
+    if (fromKasyro) _armAutoAccept();
     _declined = false;
+    _waitingSince = DateTime.now();
     if (!kasyroHasSupportWhitelist() &&
         bind.mainGetLocalOption(key: "show-scam-warning") != "N") {
       // A build without support IDs keeps upstream's warning (and its start path).
@@ -207,6 +242,8 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
     setState(() {
       _requested = false;
       _declined = true;
+      // The request is over: what follows here is the customer's own start.
+      _fromKasyro = false;
     });
     // Started by Kasyro: back to Kasyro, which shows what happened.
     if (back) gFFI.invokeMethod("kasyro_to_back");
@@ -238,7 +275,7 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
     if (_starting) return;
     _starting = true;
     try {
-      if (_fromKasyro) await _askNotificationsOnce();
+      await _askNotificationsOnce();
       if (!mounted || !_requested || _sm.isStart) return;
       // Upstream's start without its dialogs: requests MediaProjection, then the service.
       await _sm.startService();
@@ -258,6 +295,7 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
       _reportedReady = false;
       _reportedConnected = false;
       _showControl = false;
+      _controlByCustomer = false;
       _fromKasyro = false;
     });
   }
@@ -282,20 +320,36 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
     gFFI.invokeMethod("kasyro_to_front");
   }
 
-  // The "Povolte ovládání" notification, or Kasyro's ACTION_CONTROL.
+  // The notification about control, or Kasyro's ACTION_CONTROL.
   void _onShowControl() {
     if (!mounted) return;
     gFFI.invokeMethod("check_service");
-    if (_sm.isStart && !_sm.inputOk) setState(() => _showControl = true);
+    if (_sm.isStart && !_sm.inputOk) {
+      setState(() {
+        _showControl = true;
+        _controlByCustomer = false;
+      });
+    }
   }
 
   void _closeControl() {
-    setState(() => _showControl = false);
+    setState(() {
+      _showControl = false;
+      _controlByCustomer = false;
+    });
     gFFI.invokeMethod("kasyro_control_done");
+  }
+
+  // "Ne, jen sdílet obrazovku", or Back: no consent, Android's settings are not opened.
+  void _declineControl() {
+    final byCustomer = _controlByCustomer;
+    _closeControl();
+    if (!byCustomer) _toBack();
   }
 
   void _tick() {
     if (!mounted) return;
+    final wasReady = _reportedReady;
     final running = _sm.isStart && _sm.mediaOk;
     // isStart turns true as soon as the prompt is requested; mediaOk only after consent.
     if (_requested && !_sm.isStart && !_starting) {
@@ -320,7 +374,8 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
       });
     }
     final connected = _connected;
-    if (connected && !_reportedConnected) {
+    // One tick after "ready" at the earliest, so that the reports keep their order.
+    if (connected && wasReady && !_reportedConnected) {
       _reportedConnected = true;
       _report("connected");
       // Accepted by a click in this app: show Kasyro again, support looks at it.
@@ -328,12 +383,15 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
     } else if (!connected && _reportedConnected) {
       _reportedConnected = false;
       _controlAsked = false;
+      _waitingSince = DateTime.now();
       // Coming in without the click ends with the support connection (a new START opens it).
       _clearAutoAccept();
       _report("ended");
     }
-    if (_showControl && (_sm.inputOk || !connected || !_sm.isStart)) {
-      final allowed = _sm.inputOk && running;
+    if (_showControl &&
+        (_sm.inputOk ||
+            (!_controlByCustomer && (!connected || !_sm.isStart)))) {
+      final allowed = _sm.inputOk && running && !_controlByCustomer;
       _closeControl();
       if (allowed) _toBack();
     }
@@ -343,6 +401,21 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
       _clearAutoAccept();
       _report("stopped");
     }
+    // Kasyro cannot tell a closed app from a quiet one: say that this one still runs.
+    if (_fromKasyro && running && _reportedReady && ++_ticksSinceReport >= _kAliveTicks) {
+      _report("alive");
+    }
+    _updateKeepScreenOn(running &&
+        (connected ||
+            DateTime.now().difference(_waitingSince) < _kKeepScreenOnWaiting));
+  }
+
+  // FLAG_KEEP_SCREEN_ON on this window: works only while the app is in front, needs no
+  // permission. Not upstream's WakelockManager: androidUpdatekeepScreenOn() would switch it off.
+  void _updateKeepScreenOn(bool on) {
+    if (on == _screenKeptOn) return;
+    _screenKeptOn = on;
+    gFFI.invokeMethod("kasyro_keep_screen_on", on);
   }
 
   @override
@@ -351,31 +424,37 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
       value: gFFI.serverModel,
       child: Consumer<ServerModel>(builder: (context, sm, _) {
         final running = sm.isStart && sm.mediaOk;
+        final control = _showControl && !sm.inputOk;
         final Widget body;
-        if (_showControl && !sm.inputOk) {
-          body = _inputExplanation();
+        if (control) {
+          body = _controlConsent();
         } else if (running) {
           body = _waiting(sm);
         } else if (_requested || _starting) {
           body = _startingView();
         } else {
-          body = _start();
+          body = _start(sm);
         }
-        return Scaffold(
-          appBar: AppBar(
-              centerTitle: true, title: Text(translate("kasyro_title"))),
-          body: SafeArea(
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 520),
-                    child: body),
-              ),
-            ),
+        return PopScope(
+          canPop: !control,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _showControl) _declineControl();
+          },
+          child: Scaffold(
+            appBar: AppBar(
+                centerTitle: true, title: Text(translate("kasyro_title"))),
+            body: SafeArea(child: Center(child: control ? body : _page(body))),
           ),
         );
       }),
+    );
+  }
+
+  Widget _page(Widget body) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520), child: body),
     );
   }
 
@@ -388,12 +467,13 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
             backgroundColor: color ?? MyTheme.accent,
             foregroundColor: Colors.white),
         onPressed: onPressed,
-        child: Text(label, style: const TextStyle(fontSize: 20)),
+        child: Text(label,
+            textAlign: TextAlign.center, style: const TextStyle(fontSize: 20)),
       ),
     );
   }
 
-  Widget _start() {
+  Widget _start(ServerModel sm) {
     return Column(mainAxisSize: MainAxisSize.min, children: [
       Text(translate("kasyro_intro"),
           textAlign: TextAlign.center, style: const TextStyle(fontSize: 16)),
@@ -406,7 +486,52 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
             textAlign: TextAlign.center,
             style: const TextStyle(color: Colors.redAccent)),
       ],
+      const SizedBox(height: 24),
+      if (sm.inputOk)
+        Text(translate("kasyro_control_on"),
+            textAlign: TextAlign.center, style: const TextStyle(fontSize: 14))
+      else ...[
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(
+              minimumSize: const Size(double.infinity, 48)),
+          onPressed: () => setState(() {
+            _showControl = true;
+            _controlByCustomer = true;
+          }),
+          child: Text(translate("kasyro_control_allow"),
+              style: const TextStyle(fontSize: 16)),
+        ),
+        const SizedBox(height: 8),
+        Text(translate("kasyro_control_optional"),
+            textAlign: TextAlign.center, style: const TextStyle(fontSize: 14)),
+      ],
+      const SizedBox(height: 32),
+      _links(),
     ]);
+  }
+
+  Widget _links() {
+    link(String label, String url) => TextButton(
+        onPressed: () => _openUrl(url),
+        child: Text(translate(label), style: const TextStyle(fontSize: 14)));
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      Wrap(alignment: WrapAlignment.center, children: [
+        link("kasyro_privacy", translate("kasyro_privacy_url")),
+        link("kasyro_source", _kSourceUrl),
+        link("kasyro_licence", _kLicenceUrl),
+      ]),
+      Text(translate("kasyro_based_on"),
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 12, color: Colors.grey)),
+    ]);
+  }
+
+  Future<void> _openUrl(String url) async {
+    try {
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    } catch (e) {
+      debugPrint("kasyro: no app opens $url: $e");
+    }
   }
 
   Widget _startingView() {
@@ -419,26 +544,48 @@ class _KasyroSupportPageState extends State<KasyroSupportPage>
     ]);
   }
 
-  Widget _inputExplanation() {
-    return Column(mainAxisSize: MainAxisSize.min, children: [
-      Text(translate("kasyro_input_title"),
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-      const SizedBox(height: 16),
-      Text(translate("kasyro_input_text"),
-          style: const TextStyle(fontSize: 16)),
-      const SizedBox(height: 32),
-      _bigButton(translate("kasyro_input_open"),
-          () => AndroidPermissionManager.startAction(
-              kActionAccessibilitySettings)),
-      const SizedBox(height: 12),
-      TextButton(
-        onPressed: () {
-          _closeControl();
-          _toBack();
-        },
-        child: Text(translate("kasyro_input_skip")),
-      ),
-    ]);
+  // What the accessibility service is for and what it reads, then how to turn it on. The two
+  // answers stay in sight below the scrolled text.
+  Widget _controlConsent() {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 568),
+      child: Column(children: [
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
+            child: Column(children: [
+              Text(translate("kasyro_input_title"),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      fontSize: 22, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 16),
+              Text(translate("kasyro_input_consent"),
+                  style: const TextStyle(fontSize: 16)),
+              const SizedBox(height: 16),
+              Text(translate("kasyro_input_text"),
+                  style: const TextStyle(fontSize: 16)),
+            ]),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            _bigButton(
+                translate("kasyro_input_open"),
+                () => AndroidPermissionManager.startAction(
+                    kActionAccessibilitySettings)),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 48)),
+              onPressed: _declineControl,
+              child: Text(translate("kasyro_input_skip"),
+                  style: const TextStyle(fontSize: 16)),
+            ),
+          ]),
+        ),
+      ]),
+    );
   }
 
   Widget _waiting(ServerModel sm) {

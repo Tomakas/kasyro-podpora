@@ -1002,7 +1002,7 @@ void androidChannelInit() {
             kasyroOnNeedsControl?.call();
             break;
           }
-        // Kasyro: the "Povolte ovládání" notification or ACTION_CONTROL from Kasyro.
+        // Kasyro: the notification about control or ACTION_CONTROL from Kasyro.
         case "kasyro_show_control":
           {
             kasyroOnShowControl?.call();

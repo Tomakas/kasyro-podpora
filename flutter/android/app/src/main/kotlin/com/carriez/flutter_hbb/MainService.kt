@@ -172,9 +172,9 @@ class MainService : Service() {
                     val inVoiceCall = jsonObject["in_voice_call"] as Boolean
                     val incomingVoiceCall = jsonObject["incoming_voice_call"] as Boolean
                     if (!inVoiceCall) {
-                        if (incomingVoiceCall) {
-                            voiceCallRequestNotification(id, "Voice Call Request", username, peerId)
-                        } else {
+                        // Kasyro: no sound in this build. An incoming voice call is declined by
+                        // server_model.dart updateVoiceCallState without asking anybody.
+                        if (!incomingVoiceCall) {
                             if (!switchOutVoiceCall()) {
                                 Log.e(logTag, "switchOutVoiceCall fail")
                                 showVoiceCallError("Failed to switch out voice call.")
@@ -193,6 +193,9 @@ class MainService : Service() {
             "stop_capture" -> {
                 Log.d(logTag, "from rust:stop_capture")
                 stopCapture()
+                // Kasyro: the last connection ended; "Podpora je připojená" is normally cancelled
+                // by the UI.
+                if (MainActivity.flutterMethodChannel == null) notificationManager.cancelAll()
             }
             "half_scale" -> {
                 val halfScale = arg1.toBoolean()
@@ -241,11 +244,11 @@ class MainService : Service() {
             override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
                 if (resultCode == RES_FAILED) {
                     cancelMediaProjectionRecovery()
+                    kasyroEnd()
                 }
             }
         }
     private var mediaProjectionForegroundService = false
-    private var microphoneForegroundService = false
     private var surface: Surface? = null
     private val sendVP9Thread = Executors.newSingleThreadExecutor()
     private var videoEncoder: MediaCodec? = null
@@ -278,13 +281,13 @@ class MainService : Service() {
         val homePath = applicationContext.getExternalFilesDir(null)?.absolutePath
             ?: applicationContext.filesDir.absolutePath
         FFI.startServer(configPath, homePath, "")
-
-        createForegroundNotification()
+        // Kasyro: not in the foreground yet. The only foreground service type of this build is
+        // mediaProjection, which Android 14+ allows only after the customer agreed to share the
+        // screen: replaceMediaProjection() starts it then.
     }
 
     override fun onDestroy() {
         checkMediaPermission()
-        stopService(Intent(this, FloatingWindowService::class.java))
         super.onDestroy()
     }
 
@@ -373,20 +376,10 @@ class MainService : Service() {
         // Kasyro: "Ukončit podporu" tapped in the "Podpora je připojená" notification. The Kasyro
         // screen stops everything (and reports "stopped"); without a UI the service stops itself.
         if (intent?.action == ACT_KASYRO_END) {
-            Handler(Looper.getMainLooper()).post {
-                val channel = MainActivity.flutterMethodChannel
-                if (channel != null) {
-                    channel.invokeMethod("kasyro_end", null)
-                } else {
-                    destroy()
-                }
-            }
+            kasyroEnd()
             return START_NOT_STICKY
         }
         if (intent?.action == ACT_INIT_MEDIA_PROJECTION_AND_SERVICE) {
-            if (intent.getBooleanExtra(EXT_INIT_FROM_BOOT, false)) {
-                FFI.startService()
-            }
             Log.d(logTag, "service starting: ${startId}:${Thread.currentThread()}")
             val mediaProjectionManager =
                 getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -399,6 +392,24 @@ class MainService : Service() {
             }
         }
         return START_NOT_STICKY // don't use sticky (auto restart), the new service (from auto restart) will lose control
+    }
+
+    // Kasyro: support is over ("Ukončit podporu" in the notification, Android stopped the screen
+    // sharing, or it could not start). The Kasyro screen stops everything and reports "stopped";
+    // without a UI (the window was swiped away or closed) the service does both itself.
+    private fun kasyroEnd() {
+        Handler(Looper.getMainLooper()).post {
+            val channel = MainActivity.flutterMethodChannel
+            if (channel != null) {
+                channel.invokeMethod("kasyro_end", null)
+            } else {
+                // The Rust side first: it must not go on accepting support without a UI.
+                FFI.stopService()
+                notificationManager.cancelAll()
+                destroy()
+                MainActivity.sendKasyroStatus(this, "stopped", null, null)
+            }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -481,6 +492,8 @@ class MainService : Service() {
         mediaProjectionCallback = null
         _isReady = false
         checkMediaPermission()
+        // Kasyro: without screen sharing there is no support and no foreground service.
+        kasyroEnd()
     }
 
     @Synchronized
@@ -501,6 +514,7 @@ class MainService : Service() {
                 cancelMediaProjectionRecovery()
                 _isReady = false
                 checkMediaPermission()
+                kasyroEnd()
             }
             return
         }
@@ -512,6 +526,7 @@ class MainService : Service() {
                 _isReady = false
                 setMediaProjectionForegroundService(false)
                 checkMediaPermission()
+                kasyroEnd()
             }
             return
         }
@@ -548,40 +563,17 @@ class MainService : Service() {
     }
 
     @Synchronized
-    private fun startMicrophoneCapture(startAudio: () -> Boolean): Boolean {
-        if (!setMicrophoneForegroundService(true)) {
-            return false
-        }
-        if (startAudio()) {
-            return true
-        }
-        setMicrophoneForegroundService(false)
-        return false
-    }
-
-    @Synchronized
-    private fun stopMicrophoneCapture(stopAudio: () -> Boolean): Boolean {
-        val stopped = stopAudio()
-        val foregroundServiceUpdated = setMicrophoneForegroundService(false)
-        return stopped && foregroundServiceUpdated
-    }
-
-    @Synchronized
     private fun switchToVoiceCall(): Boolean {
         if (captureRestartPending) {
             captureRestartInVoiceCall = true
         }
-        return startMicrophoneCapture {
-            audioRecordHandle.switchToVoiceCall(mediaProjection)
-        }
+        return audioRecordHandle.switchToVoiceCall(mediaProjection)
     }
 
     @Synchronized
     private fun switchOutVoiceCall(): Boolean {
         captureRestartInVoiceCall = false
-        val switched = audioRecordHandle.switchOutVoiceCall(mediaProjection)
-        val foregroundServiceUpdated = setMicrophoneForegroundService(false)
-        return switched && foregroundServiceUpdated
+        return audioRecordHandle.switchOutVoiceCall(mediaProjection)
     }
 
     @Synchronized
@@ -589,17 +581,13 @@ class MainService : Service() {
         if (captureRestartPending) {
             captureRestartInVoiceCall = true
         }
-        return startMicrophoneCapture {
-            audioRecordHandle.onVoiceCallStarted(mediaProjection)
-        }
+        return audioRecordHandle.onVoiceCallStarted(mediaProjection)
     }
 
     @Synchronized
     fun onVoiceCallClosed(): Boolean {
         captureRestartInVoiceCall = false
-        return stopMicrophoneCapture {
-            audioRecordHandle.onVoiceCallClosed(mediaProjection)
-        }
+        return audioRecordHandle.onVoiceCallClosed(mediaProjection)
     }
 
     fun startCapture(): Boolean {
@@ -699,11 +687,8 @@ class MainService : Service() {
         surface?.release()
 
         // release audio
-        stopMicrophoneCapture {
-            _isAudioStart = false
-            audioRecordHandle.tryReleaseAudio()
-            true
-        }
+        _isAudioStart = false
+        audioRecordHandle.tryReleaseAudio()
     }
 
     fun destroy() {
@@ -720,11 +705,9 @@ class MainService : Service() {
 
         releaseMediaProjection()
         mediaProjectionForegroundService = false
-        microphoneForegroundService = false
         checkMediaPermission()
         cancelKasyroControlNotification()
         stopForeground(true)
-        stopService(Intent(this, FloatingWindowService::class.java))
         stopSelf()
     }
 
@@ -801,7 +784,8 @@ class MainService : Service() {
         virtualDisplay?.release()
         virtualDisplay = null
         releaseMediaProjection()
-        setMediaProjectionForegroundService(false)
+        // Kasyro: stays in the foreground until the new prompt is answered (an answer goes to
+        // replaceMediaProjection, a refusal to mediaProjectionResultReceiver).
         _isReady = false
         checkMediaPermission()
         requestMediaProjection(true)
@@ -854,8 +838,10 @@ class MainService : Service() {
     private fun initNotification() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelId = "RustDesk"
-            // Kasyro: the channel name Android shows in the app's notification settings (id unchanged).
+            val channelId = "KasyroPodpora"
+            // Kasyro: the channel of the builds up to 1.5.3-kasyro.6, named "RustDesk".
+            notificationManager.deleteNotificationChannel("RustDesk")
+            // Kasyro: the channel name Android shows in the app's notification settings.
             val channelName = getString(R.string.app_name)
             val channel = NotificationChannel(
                 channelId,
@@ -900,60 +886,31 @@ class MainService : Service() {
             .setWhen(System.currentTimeMillis())
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(DEFAULT_NOTIFY_ID, notification, foregroundServiceType())
+            startForeground(DEFAULT_NOTIFY_ID, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
             startForeground(DEFAULT_NOTIFY_ID, notification)
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun foregroundServiceType(): Int {
-        var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // Keep a valid FGS type while the unattended host is idle and no capture type is active.
-            serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        }
-        if (mediaProjectionForegroundService) {
-            serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && microphoneForegroundService) {
-            serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        }
-        return serviceType
-    }
-
+    // Kasyro: the service is in the foreground exactly while the screen is shared. true only
+    // after the customer agreed in Android's prompt: Android 14+ refuses the type before that.
     private fun setMediaProjectionForegroundService(enabled: Boolean): Boolean {
-        return updateForegroundServiceTypes(enabled, microphoneForegroundService)
-    }
-
-    private fun setMicrophoneForegroundService(enabled: Boolean): Boolean {
-        return updateForegroundServiceTypes(mediaProjectionForegroundService, enabled)
-    }
-
-    private fun updateForegroundServiceTypes(
-        mediaProjectionEnabled: Boolean,
-        microphoneEnabled: Boolean,
-    ): Boolean {
-        if (mediaProjectionForegroundService == mediaProjectionEnabled &&
-            microphoneForegroundService == microphoneEnabled) {
+        if (mediaProjectionForegroundService == enabled) return true
+        if (!enabled) {
+            mediaProjectionForegroundService = false
+            stopForeground(true)
             return true
         }
-        val previousMediaProjection = mediaProjectionForegroundService
-        val previousMicrophone = microphoneForegroundService
-        mediaProjectionForegroundService = mediaProjectionEnabled
-        microphoneForegroundService = microphoneEnabled
         return try {
             createForegroundNotification()
+            mediaProjectionForegroundService = true
             true
         } catch (error: SecurityException) {
-            mediaProjectionForegroundService = previousMediaProjection
-            microphoneForegroundService = previousMicrophone
-            Log.e(logTag, "Failed to update foreground service types", error)
+            Log.e(logTag, "Failed to start in the foreground", error)
             false
         } catch (error: IllegalStateException) {
-            mediaProjectionForegroundService = previousMediaProjection
-            microphoneForegroundService = previousMicrophone
-            Log.e(logTag, "Failed to update foreground service types", error)
+            Log.e(logTag, "Failed to start in the foreground", error)
             false
         }
     }
@@ -1047,21 +1004,6 @@ class MainService : Service() {
         } else {
             PendingIntent.getActivity(this, requestCode, intent, FLAG_UPDATE_CURRENT)
         }
-    }
-
-    private fun voiceCallRequestNotification(
-        clientID: Int,
-        type: String,
-        username: String,
-        peerId: String
-    ) {
-        val notification = notificationBuilder
-            .setOngoing(false)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setContentTitle(translate("Do you accept?"))
-            .setContentText("$type:$username-$peerId")
-            .build()
-        notificationManager.notify(getClientNotifyID(clientID), notification)
     }
 
     private fun getClientNotifyID(clientID: Int): Int {

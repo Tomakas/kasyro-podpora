@@ -1,4 +1,4 @@
-# Kasyro: build of the "Kasyro Podpora" Android APK, by hand
+# Kasyro: build of the "Kasyro Podpora" Android APK and Google Play bundle (AAB), by hand
 # (Actions → "Kasyro Podpora Android" → Run workflow). Based on upstream's
 # build-rustdesk-android from flutter-build.yml (1.5.3) with: arm64 + armv7 only (no x86),
 # the KASYRO_* repository variables baked into the Rust library by option_env!
@@ -9,7 +9,8 @@
 #   build-rustdesk-android (matrix)  builds librustdesk.so for arm64-v8a and armeabi-v7a and
 #                                    uploads each as artifact librustdesk.so.<rust target>;
 #   build-universal-apk              puts both libraries into jniLibs, builds ONE universal APK
-#                                    (no --split-per-abi), signs it and uploads it.
+#                                    (no --split-per-abi) and the AAB of the same version, signs
+#                                    both and uploads each as its own artifact.
 #
 # Result (the contract Kasyro's release script reads):
 #   artifact  kasyro-podpora-universal
@@ -17,6 +18,10 @@
 #   versionName = <VERSION>-kasyro.<run number>   e.g. 1.5.3-kasyro.72
 #   versionCode = 3000 + <run number>             above 2071, the split-per-ABI arm64 code of
 #                                                 1.5.3+71, so it installs over those builds
+#   artifact  kasyro-podpora-play-bundle          for Google Play, uploaded there by hand
+#   file      kasyro-podpora-<versionName>-play.aab (the only file in it), same versionName and
+#             versionCode, signed with the same key. In Play the app signing key must be this same
+#             key too ("Use an existing app signing key"), or the tills refuse the Play version.
 # The run number belongs to this workflow file: renaming the file restarts it at 1 (and the
 # versionCode would fall). A re-run of the same run gives the same versions.
 #
@@ -30,7 +35,7 @@
 #   secret   ANDROID_KEY_STORE_PASSWORD
 #   secret   ANDROID_KEY_PASSWORD
 # Without ANDROID_SIGNING_KEY the APK is left unsigned (debug-signed by Gradle) and uploaded
-# as kasyro-podpora-universal-unsigned instead.
+# as kasyro-podpora-universal-unsigned instead; no AAB is uploaded then.
 name: Kasyro Podpora Android
 
 on:
@@ -419,6 +424,22 @@ jobs:
           fi
           mkdir -p signed-apk
           mv kasyro-podpora-${KASYRO_VERSION_NAME}-universal.apk signed-apk/
+          # The same app as a bundle for Google Play. Gradle signed it with the debug key; that
+          # signature goes away here, or the release one would only be added beside it.
+          pushd flutter
+          flutter build appbundle --release --target-platform android-arm,android-arm64 \
+            --build-name "${KASYRO_VERSION_NAME}" --build-number "${KASYRO_VERSION_CODE}"
+          popd
+          mkdir -p signed-aab
+          AAB=signed-aab/kasyro-podpora-${KASYRO_VERSION_NAME}-play.aab
+          mv flutter/build/app/outputs/bundle/release/app-release.aab "${AAB}"
+          zip -q -d "${AAB}" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/MANIFEST.MF'
+          for abi in arm64-v8a armeabi-v7a; do
+            if ! unzip -l "${AAB}" "base/lib/${abi}/librustdesk.so" > /dev/null; then
+              echo "::error::base/lib/${abi}/librustdesk.so is missing from the AAB"
+              exit 1
+            fi
+          done
 
       # https://github.com/r0adkll/sign-android-release/issues/84#issuecomment-1889636075
       - name: Setup sign tool version variable
@@ -440,6 +461,20 @@ jobs:
           keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
         env:
           # env.ANDROID_SIGN_TOOL_VERSION is set by Step "Setup sign tool version variable"
+          BUILD_TOOLS_VERSION: ${{ env.ANDROID_SIGN_TOOL_VERSION }}
+
+      # Signs in place with jarsigner. Its own directory: the action signs every file it finds.
+      - uses: r0adkll/sign-android-release@349ebdef58775b1e0d8099458af0816dc79b6407 # v1
+        name: Sign AAB
+        if: env.ANDROID_SIGNING_KEY != null
+        id: sign-aab
+        with:
+          releaseDirectory: ./signed-aab
+          signingKeyBase64: ${{ secrets.ANDROID_SIGNING_KEY }}
+          alias: ${{ secrets.ANDROID_ALIAS }}
+          keyStorePassword: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
+          keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        env:
           BUILD_TOOLS_VERSION: ${{ env.ANDROID_SIGN_TOOL_VERSION }}
 
       - name: Check and summarize APK
@@ -470,6 +505,22 @@ jobs:
             echo "::error::APK has versionName ${APK_NAME} / versionCode ${APK_CODE}, expected ${KASYRO_VERSION_NAME} / ${KASYRO_VERSION_CODE}"
             exit 1
           fi
+          # What Google Play is told about the app (no sound, camera, window over other apps, start
+          # at boot; one foreground service type) must stay true: a permission outside this list,
+          # e.g. from a new plugin, fails the job.
+          "${BT}/aapt2" dump permissions "${APK}" > permissions.txt
+          EXTRA_PERMISSIONS=$(sed -n "s/^uses-permission[^:]*: name='\([^']*\)'.*/\1/p" permissions.txt | sort -u | grep -v -x \
+            -e android.permission.INTERNET \
+            -e android.permission.ACCESS_NETWORK_STATE \
+            -e android.permission.FOREGROUND_SERVICE \
+            -e android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION \
+            -e android.permission.POST_NOTIFICATIONS \
+            -e android.permission.WAKE_LOCK \
+            -e com.kasyro.podpora.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION || true)
+          if [ -n "${EXTRA_PERMISSIONS}" ]; then
+            echo "::error::unexpected permission(s) in the APK: ${EXTRA_PERMISSIONS//$'\n'/ }"
+            exit 1
+          fi
           APK_SIZE=$(stat -c %s "${APK}")
           APK_SHA256=$(sha256sum "${APK}" | cut -d' ' -f1)
           CERT_SHA256="(unsigned)"
@@ -494,12 +545,54 @@ jobs:
             echo "| signing certificate SHA-256 | \`${CERT_SHA256}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Check and summarize AAB
+        if: env.ANDROID_SIGNING_KEY != null
+        shell: bash
+        env:
+          SIGNED_AAB: ${{ steps.sign-aab.outputs.signedReleaseFile }}
+        run: |
+          set -e
+          EXPECTED_FILE="kasyro-podpora-${KASYRO_VERSION_NAME}-play.aab"
+          if [ "$(basename "${SIGNED_AAB}")" != "${EXPECTED_FILE}" ]; then
+            echo "::error::signed AAB is $(basename "${SIGNED_AAB}"), expected ${EXPECTED_FILE}"
+            exit 1
+          fi
+          # exactly one signer, and it is the release certificate
+          jarsigner -verify "${SIGNED_AAB}" > jarsigner.txt
+          grep -q '^jar verified' jarsigner.txt
+          SIGNERS=$(unzip -Z1 "${SIGNED_AAB}" 'META-INF/*' | grep -c '\.SF$')
+          keytool -printcert -jarfile "${SIGNED_AAB}" > aab-cert.txt
+          AAB_CERT=$(sed -n 's/^[[:space:]]*SHA256: *//p' aab-cert.txt | tr -d ':' | tr 'A-F' 'a-f' | sort -u)
+          if [ "${SIGNERS}" != "1" ] || [ "${AAB_CERT}" != "${KASYRO_EXPECTED_CERT_SHA256}" ]; then
+            echo "::error::AAB has ${SIGNERS} signature(s), certificate ${AAB_CERT}; expected one, ${KASYRO_EXPECTED_CERT_SHA256}"
+            exit 1
+          fi
+          AAB_SHA256=$(sha256sum "${SIGNED_AAB}" | cut -d' ' -f1)
+          {
+            echo "### Kasyro Podpora bundle for Google Play"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| file | \`${EXPECTED_FILE}\` |"
+            echo "| versionName / versionCode | \`${KASYRO_VERSION_NAME}\` / \`${KASYRO_VERSION_CODE}\` |"
+            echo "| size | $(stat -c %s "${SIGNED_AAB}") B |"
+            echo "| AAB SHA-256 | \`${AAB_SHA256}\` |"
+            echo "| signing certificate SHA-256 | \`${AAB_CERT}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload signed APK
         if: env.ANDROID_SIGNING_KEY != null
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: kasyro-podpora-universal
           path: ${{ steps.sign-rustdesk.outputs.signedReleaseFile }}
+          if-no-files-found: error
+      - name: Upload signed AAB
+        if: env.ANDROID_SIGNING_KEY != null
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kasyro-podpora-play-bundle
+          path: ${{ steps.sign-aab.outputs.signedReleaseFile }}
           if-no-files-found: error
       - name: Upload unsigned APK
         if: env.ANDROID_SIGNING_KEY == null
